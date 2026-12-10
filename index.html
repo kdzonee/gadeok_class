@@ -241,6 +241,7 @@
       // 탭2: 관찰·사안 필터
       logSubView: 'calendar', // 'calendar' | 'card'
       logCalYm: todayIso().slice(0, 7),
+      logTerm: 'all', // 'all' | '1' | '2'
       logStudentId: '',
       logCategory: '',
       logOnlyImportant: false,
@@ -249,6 +250,7 @@
       // 탭3: 학부모 상담 필터
       cnsSubView: 'calendar', // 'calendar' | 'card'
       cnsCalYm: todayIso().slice(0, 7),
+      cnsTerm: 'all', // 'all' | '1' | '2'
       cnsStudentId: '',
       cnsMethod: '',
       cnsOnlyPending: false,
@@ -256,6 +258,8 @@
 
       // 탭4: 학생 통합이력 선택
       selectedStudentId: '',
+      stFilterKind: 'all', // 'all' | 'att' | 'log' | 'cns'
+      stFilterTerm: 'all', // 'all' | '1' | '2'
 
       data: {
         className: APP_CONFIG.DEFAULT_CLASS_NAME,
@@ -1193,6 +1197,7 @@
       const importantCnt = all.filter(x => x.important).length;
 
       const filtered = all.filter(x => {
+        if (state.logTerm !== 'all' && getTermOfDate(x.date) !== state.logTerm) return false;
         if (state.logStudentId && !(x.studentIds || []).includes(state.logStudentId)) return false;
         if (state.logCategory && x.category !== state.logCategory) return false;
         if (state.logOnlyImportant && !x.important) return false;
@@ -1365,6 +1370,11 @@
 
         <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-3.5 flex flex-wrap items-center justify-between gap-2.5">
           <div class="flex flex-wrap items-center gap-2">
+            <div class="inline-flex rounded-xl bg-slate-100 p-0.5 gap-0.5">
+              <button type="button" data-logterm="all" class="px-2 py-1 rounded-lg text-[11px] font-extrabold transition ${state.logTerm === 'all' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">전체</button>
+              <button type="button" data-logterm="1" class="px-2 py-1 rounded-lg text-[11px] font-extrabold transition ${state.logTerm === '1' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">1학기</button>
+              <button type="button" data-logterm="2" class="px-2 py-1 rounded-lg text-[11px] font-extrabold transition ${state.logTerm === '2' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">2학기</button>
+            </div>
             <select id="logStudentSel" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-700">
               <option value="">전체 학생</option>
               ${students.map(s => `<option value="${esc(s.id)}" ${state.logStudentId === s.id ? 'selected' : ''}>${s.num}번 ${esc(s.name)}</option>`).join('')}
@@ -1388,6 +1398,7 @@
       `;
 
       el.querySelectorAll('[data-logview]').forEach(b => b.addEventListener('click', () => { state.logSubView = b.dataset.logview; renderLogsTab(); }));
+      el.querySelectorAll('[data-logterm]').forEach(b => b.addEventListener('click', () => { state.logTerm = b.dataset.logterm; renderLogsTab(); }));
       el.querySelector('#cardImportantLog').addEventListener('click', () => { state.logOnlyImportant = !state.logOnlyImportant; renderLogsTab(); });
       el.querySelector('#logStudentSel').addEventListener('change', e => { state.logStudentId = e.target.value; renderLogsTab(); });
       el.querySelectorAll('[data-logcat]').forEach(b => b.addEventListener('click', () => { state.logCategory = b.dataset.logcat; renderLogsTab(); }));
@@ -1435,6 +1446,7 @@
       const pendingFollowAll = all.filter(x => x.followUp && x.followUp.trim() && !x.followUpDone).length;
 
       const filtered = all.filter(x => {
+        if (state.cnsTerm !== 'all' && getTermOfDate(x.date) !== state.cnsTerm) return false;
         if (state.cnsStudentId && x.studentId !== state.cnsStudentId) return false;
         if (state.cnsMethod && x.method !== state.cnsMethod) return false;
         if (state.cnsOnlyPending && (x.followUpDone || !x.followUp || !x.followUp.trim())) return false;
@@ -1618,6 +1630,11 @@
 
         <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-3.5 flex flex-wrap items-center justify-between gap-2.5">
           <div class="flex flex-wrap items-center gap-2">
+            <div class="inline-flex rounded-xl bg-slate-100 p-0.5 gap-0.5">
+              <button type="button" data-cnsterm="all" class="px-2 py-1 rounded-lg text-[11px] font-extrabold transition ${state.cnsTerm === 'all' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">전체</button>
+              <button type="button" data-cnsterm="1" class="px-2 py-1 rounded-lg text-[11px] font-extrabold transition ${state.cnsTerm === '1' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">1학기</button>
+              <button type="button" data-cnsterm="2" class="px-2 py-1 rounded-lg text-[11px] font-extrabold transition ${state.cnsTerm === '2' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">2학기</button>
+            </div>
             <select id="cnsStudentSel" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-700">
               <option value="">전체 학생</option>
               ${students.map(s => `<option value="${esc(s.id)}" ${state.cnsStudentId === s.id ? 'selected' : ''}>${s.num}번 ${esc(s.name)}</option>`).join('')}
@@ -1641,6 +1658,7 @@
       `;
 
       el.querySelectorAll('[data-cnsview]').forEach(b => b.addEventListener('click', () => { state.cnsSubView = b.dataset.cnsview; renderCounselsTab(); }));
+      el.querySelectorAll('[data-cnsterm]').forEach(b => b.addEventListener('click', () => { state.cnsTerm = b.dataset.cnsterm; renderCounselsTab(); }));
       el.querySelector('#cardPendingCns').addEventListener('click', () => { state.cnsOnlyPending = !state.cnsOnlyPending; renderCounselsTab(); });
       el.querySelector('#cnsStudentSel').addEventListener('change', e => { state.cnsStudentId = e.target.value; renderCounselsTab(); });
       el.querySelector('#cnsMethodSel').addEventListener('change', e => { state.cnsMethod = e.target.value; renderCounselsTab(); });
@@ -1692,16 +1710,25 @@
             <button type="button" id="btnBulkFromEmpty" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-[#1E3A5F] text-white">👥 학생 명단 일괄 등록</button>
           </div>`;
       } else {
-        const stAtt = (state.data.attendance || []).filter(a => a.studentId === selStudent.id);
-        const stLogs = (state.data.logs || []).filter(l => (l.studentIds || []).includes(selStudent.id));
-        const stCns = (state.data.counsels || []).filter(c => c.studentId === selStudent.id);
-        const pendingDocs = stAtt.filter(a => !a.docSubmitted && a.docType !== '서류 불필요').length;
+        const stAttAll = (state.data.attendance || []).map(unpackAttendance).filter(a => a.studentId === selStudent.id);
+        const stLogsAll = (state.data.logs || []).filter(l => (l.studentIds || []).includes(selStudent.id));
+        const stCnsAll = (state.data.counsels || []).filter(c => c.studentId === selStudent.id);
 
-        const timeline = [
+        const matchTerm = (d) => state.stFilterTerm === 'all' || getTermOfDate(d) === state.stFilterTerm;
+        const stAtt = stAttAll.filter(a => matchTerm(a.date));
+        const stLogs = stLogsAll.filter(l => matchTerm(l.date));
+        const stCns = stCnsAll.filter(c => matchTerm(c.date));
+        const pendingDocs = stAtt.filter(a => a.applyToNeis !== false && !a.docSubmitted && a.docType !== '서류 불필요').length;
+
+        let timeline = [
           ...stAtt.map(a => ({ kind: 'att', date: a.date, obj: a })),
           ...stLogs.map(l => ({ kind: 'log', date: l.date, obj: l })),
           ...stCns.map(c => ({ kind: 'cns', date: c.date, obj: c }))
         ].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+        if (state.stFilterKind !== 'all') {
+          timeline = timeline.filter(t => t.kind === state.stFilterKind);
+        }
 
         rightHtml = `
           <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -1722,20 +1749,34 @@
               </div>
             </div>
 
-            <div class="grid grid-cols-3 divide-x divide-slate-100 border-b border-slate-200 bg-slate-50/70 text-center py-2.5">
-              <div><div class="text-[11px] font-bold text-slate-400">출결</div><div class="text-sm font-extrabold text-[#1E3A5F]">${stAtt.length}건 ${pendingDocs > 0 ? `<span class="text-red-600 text-[11px]">(미수합 ${pendingDocs})</span>` : ''}</div></div>
-              <div><div class="text-[11px] font-bold text-slate-400">관찰·사안</div><div class="text-sm font-extrabold text-[#1E3A5F]">${stLogs.length}건</div></div>
-              <div><div class="text-[11px] font-bold text-slate-400">학부모 상담</div><div class="text-sm font-extrabold text-[#1E3A5F]">${stCns.length}건</div></div>
+            <div class="px-4 py-2.5 border-b border-slate-200 bg-slate-50/90 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1">
+                <button type="button" data-stkind="all" class="px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${state.stFilterKind === 'all' ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]' : 'bg-white text-slate-600 border-slate-200'}">전체 (${stAtt.length + stLogs.length + stCns.length})</button>
+                <button type="button" data-stkind="att" class="px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${state.stFilterKind === 'att' ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]' : 'bg-white text-slate-600 border-slate-200'}">📅 출결 (${stAtt.length}${pendingDocs > 0 ? ' · 미수합 ' + pendingDocs : ''})</button>
+                <button type="button" data-stkind="log" class="px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${state.stFilterKind === 'log' ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]' : 'bg-white text-slate-600 border-slate-200'}">📝 관찰·사안 (${stLogs.length})</button>
+                <button type="button" data-stkind="cns" class="px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${state.stFilterKind === 'cns' ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]' : 'bg-white text-slate-600 border-slate-200'}">📞 상담 (${stCns.length})</button>
+              </div>
+              <div class="inline-flex rounded-xl bg-white border border-slate-200 p-0.5 gap-0.5">
+                <button type="button" data-stterm="all" class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition ${state.stFilterTerm === 'all' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">전체 학기</button>
+                <button type="button" data-stterm="1" class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition ${state.stFilterTerm === '1' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">1학기</button>
+                <button type="button" data-stterm="2" class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition ${state.stFilterTerm === '2' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">2학기</button>
+              </div>
             </div>
 
             <div class="p-4 space-y-2.5 max-h-[68vh] overflow-y-auto custom-scroll">
-              ${timeline.length === 0 ? '<div class="py-10 text-center text-xs text-slate-400">아직 이 학생의 기록이 없습니다.</div>' : timeline.map(t => {
+              ${timeline.length === 0 ? '<div class="py-10 text-center text-xs text-slate-400">선택한 조건에 해당하는 기록이 없습니다.</div>' : timeline.map(t => {
                 if (t.kind === 'att') {
                   const a = t.obj;
-                  return `<div data-tl-att="${esc(a.id)}" class="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer space-y-1">
-                    <div class="flex items-center justify-between gap-2">
-                      <div class="flex items-center gap-1.5"><span class="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-800 text-white">출결</span><span class="px-2 py-0.5 rounded text-[11px] font-extrabold border ${getAttTypeBadgeCls(a.type)}">${esc(a.type)}</span><span class="text-xs font-bold text-slate-500">${formatKoreanDate(a.date)}</span></div>
-                      <span class="text-[11px] font-bold ${a.docSubmitted || a.docType === '서류 불필요' ? 'text-emerald-600' : 'text-red-600'}">${esc(a.docType)} (${a.docType === '서류 불필요' ? '불필요' : a.docSubmitted ? '수합완료' : '미수합'})</span>
+                  const isSkipped = a.applyToNeis === false;
+                  return `<div data-tl-att="${esc(a.id)}" class="p-3 rounded-xl border ${isSkipped ? 'border-dashed border-slate-400 bg-slate-50/75 opacity-80' : 'border-slate-200'} hover:bg-slate-50 cursor-pointer space-y-1">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="flex items-center gap-1.5">
+                        <span class="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-800 text-white">출결</span>
+                        <span class="px-2 py-0.5 rounded text-[11px] font-extrabold border ${isSkipped ? 'bg-slate-100 text-slate-500 border-dashed border-slate-400 line-through' : getAttTypeBadgeCls(a.type)}">${esc(a.type)}</span>
+                        ${isSkipped ? '<span class="text-[10px] font-extrabold text-slate-500">[미반영]</span>' : ''}
+                        <span class="text-xs font-bold text-slate-500">${formatKoreanDate(a.date)}</span>
+                      </div>
+                      <span class="text-[11px] font-bold ${isSkipped || a.docSubmitted || a.docType === '서류 불필요' ? 'text-emerald-600' : 'text-red-600'}">${esc(a.docType)} (${a.docType === '서류 불필요' ? '불필요' : a.docSubmitted ? '수합완료' : '미수합'})</span>
                     </div>
                     ${a.reason ? `<div class="text-xs text-slate-700">${formatRichText(a.reason)}</div>` : ''}
                     ${(a.photos?.length || a.videoUrl) ? `<div class="flex flex-wrap gap-1 pt-1">${renderMediaBadgesHtml(a.photos, a.videoUrl)}</div>` : ''}
@@ -1777,7 +1818,7 @@
             <div class="p-2.5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-1.5 max-h-[68vh] overflow-y-auto custom-scroll">
               ${students.length === 0 ? '<div class="col-span-full py-8 text-center text-xs text-slate-400">등록된 학생이 없습니다.</div>' : students.map(s => {
                 const active = selStudent && selStudent.id === s.id;
-                const pDoc = (state.data.attendance || []).filter(a => a.studentId === s.id && !a.docSubmitted && a.docType !== '서류 불필요').length;
+                const pDoc = (state.data.attendance || []).map(unpackAttendance).filter(a => a.studentId === s.id && a.applyToNeis !== false && !a.docSubmitted && a.docType !== '서류 불필요').length;
                 return `<button type="button" data-pick-st="${esc(s.id)}" class="text-left px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center justify-between gap-1 ${active ? 'bg-[#1E3A5F] text-white border-[#1E3A5F] shadow-sm' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-[#EBF0F7]'}">
                   <span class="truncate"><span class="opacity-70 mr-1">${s.num}.</span>${esc(s.name)}</span>
                   ${pDoc > 0 ? `<span class="shrink-0 w-2 h-2 rounded-full bg-red-500" title="서류 미수합 ${pDoc}건"></span>` : ''}
@@ -1792,29 +1833,33 @@
       el.querySelector('#btnEditRoster').addEventListener('click', openRosterModal);
       el.querySelector('#btnBulkFromEmpty')?.addEventListener('click', openRosterModal);
       el.querySelectorAll('[data-pick-st]').forEach(b => b.addEventListener('click', () => { state.selectedStudentId = b.dataset.pickSt; renderStudentsTab(); }));
+      el.querySelectorAll('[data-stkind]').forEach(b => b.addEventListener('click', () => { state.stFilterKind = b.dataset.stkind; renderStudentsTab(); }));
+      el.querySelectorAll('[data-stterm]').forEach(b => b.addEventListener('click', () => { state.stFilterTerm = b.dataset.stterm; renderStudentsTab(); }));
 
       if (selStudent) {
         el.querySelector('#btnQuickAttSt').addEventListener('click', () => openAttendanceModal({ studentId: selStudent.id, studentName: selStudent.name }));
         el.querySelector('#btnQuickLogSt').addEventListener('click', () => openLogModal({ studentIds: [selStudent.id], studentNames: [selStudent.name] }));
         el.querySelector('#btnQuickCnsSt').addEventListener('click', () => openCounselModal({ studentId: selStudent.id, studentName: selStudent.name }));
         el.querySelector('#btnCopyStudentSummary').addEventListener('click', () => {
-          const stLogs = (state.data.logs || []).filter(l => (l.studentIds || []).includes(selStudent.id)).sort((a, b) => a.date.localeCompare(b.date));
-          const stCns = (state.data.counsels || []).filter(c => c.studentId === selStudent.id).sort((a, b) => a.date.localeCompare(b.date));
-          const stAtt = (state.data.attendance || []).filter(a => a.studentId === selStudent.id).sort((a, b) => a.date.localeCompare(b.date));
-          const lines = [`[${selStudent.num}번 ${selStudent.name} 누적 기록 요약]`];
-          if (stAtt.length) {
-            lines.push('\n■ 출결 (' + stAtt.length + '건)');
+          const matchTerm = (d) => state.stFilterTerm === 'all' || getTermOfDate(d) === state.stFilterTerm;
+          const stLogs = (state.data.logs || []).filter(l => (l.studentIds || []).includes(selStudent.id) && matchTerm(l.date)).sort((a, b) => a.date.localeCompare(b.date));
+          const stCns = (state.data.counsels || []).filter(c => c.studentId === selStudent.id && matchTerm(c.date)).sort((a, b) => a.date.localeCompare(b.date));
+          const stAtt = (state.data.attendance || []).map(unpackAttendance).filter(a => a.studentId === selStudent.id && matchTerm(a.date) && a.applyToNeis !== false).sort((a, b) => a.date.localeCompare(b.date));
+          const termTitle = state.stFilterTerm === '1' ? '1학기' : state.stFilterTerm === '2' ? '2학기' : '전체';
+          const lines = [`[${selStudent.num}번 ${selStudent.name} 누적 기록 요약 (${termTitle})]`];
+          if ((state.stFilterKind === 'all' || state.stFilterKind === 'att') && stAtt.length) {
+            lines.push('\n■ 출결 - 반영 건 (' + stAtt.length + '건)');
             stAtt.forEach(a => lines.push(`- ${a.date} [${a.type}] ${stripZeroWidth(a.reason || '')} (${a.docType})`));
           }
-          if (stLogs.length) {
+          if ((state.stFilterKind === 'all' || state.stFilterKind === 'log') && stLogs.length) {
             lines.push('\n■ 관찰·사안 (' + stLogs.length + '건)');
             stLogs.forEach(l => lines.push(`- ${l.date} [${l.category}] ${stripZeroWidth(l.title ? l.title + ' - ' : '')}${stripZeroWidth(l.content)}`));
           }
-          if (stCns.length) {
+          if ((state.stFilterKind === 'all' || state.stFilterKind === 'cns') && stCns.length) {
             lines.push('\n■ 학부모 상담 (' + stCns.length + '건)');
             stCns.forEach(c => lines.push(`- ${c.date} [${c.method}/${c.target}] ${stripZeroWidth(c.content)}`));
           }
-          copyTextToClipboard(lines.join('\n'), `${selStudent.name} 학생의 누적 기록을 복사했습니다.`);
+          copyTextToClipboard(lines.join('\n'), `${selStudent.name} 학생(${termTitle}) 기록을 복사했습니다.`);
         });
 
         el.querySelectorAll('[data-tl-att]').forEach(d => d.addEventListener('click', () => { const x = state.data.attendance.find(a => a.id === d.dataset.tlAtt); if (x) openAttendanceModal(x); }));
@@ -2144,7 +2189,10 @@
                 ${buildPhotoUploaderHtml(form.photos, form.videoUrl)}
               </div>
               <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
-                ${isEdit ? '<button type="button" id="btnDelLog" class="px-3 py-1.5 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50 border border-red-200">🗑️ 삭제</button>' : '<span></span>'}
+                <div class="flex items-center gap-1.5">
+                  ${isEdit ? '<button type="button" id="btnDelLog" class="px-3 py-1.5 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50 border border-red-200">🗑️ 삭제</button>' : ''}
+                  ${isEdit ? '<button type="button" id="btnCopyOneLog" class="px-3 py-1.5 rounded-xl text-xs font-bold text-[#1E3A5F] bg-white hover:bg-[#EBF0F7] border border-slate-300">📋 복사</button>' : ''}
+                </div>
                 <div class="flex items-center gap-2">
                   <button type="button" id="btnCancelLog" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-slate-600 hover:bg-slate-200">취소</button>
                   <button type="button" id="btnSaveLog" class="px-5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-[#1E3A5F] hover:bg-[#3B5998] text-white shadow-sm">${isEdit ? '수정 저장' : '저장'}</button>
@@ -2185,6 +2233,11 @@
 
         bindPhotoUploader(root, form, '관찰_' + form.category, draw);
 
+        root.querySelector('#btnCopyOneLog')?.addEventListener('click', () => {
+          const names = form.studentIds.map(id => { const s = students.find(x => x.id === id); return s ? `${s.num}번 ${s.name}` : ''; }).filter(Boolean).join(', ');
+          const txt = `[${form.date} / ${form.category}] ${names ? '(' + names + ') ' : ''}${form.title ? form.title + '\n' : ''}${form.content}`;
+          copyTextToClipboard(txt, '관찰·사안 기록을 복사했습니다.');
+        });
         root.querySelector('#btnDelLog')?.addEventListener('click', async () => {
           if (!confirm('이 관찰·사안 기록을 삭제할까요?')) return;
           const btn = root.querySelector('#btnDelLog'); btn.disabled = true; btn.textContent = '삭제 중...';
@@ -2308,7 +2361,10 @@
                 ${buildPhotoUploaderHtml(form.photos, form.videoUrl)}
               </div>
               <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
-                ${isEdit ? '<button type="button" id="btnDelCns" class="px-3 py-1.5 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50 border border-red-200">🗑️ 삭제</button>' : '<span></span>'}
+                <div class="flex items-center gap-1.5">
+                  ${isEdit ? '<button type="button" id="btnDelCns" class="px-3 py-1.5 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50 border border-red-200">🗑️ 삭제</button>' : ''}
+                  ${isEdit ? '<button type="button" id="btnCopyOneCns" class="px-3 py-1.5 rounded-xl text-xs font-bold text-[#1E3A5F] bg-white hover:bg-[#EBF0F7] border border-slate-300">📋 복사</button>' : ''}
+                </div>
                 <div class="flex items-center gap-2">
                   <button type="button" id="btnCancelCns" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-slate-600 hover:bg-slate-200">취소</button>
                   <button type="button" id="btnSaveCns" class="px-5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-[#1E3A5F] hover:bg-[#3B5998] text-white shadow-sm">${isEdit ? '수정 저장' : '저장'}</button>
@@ -2349,6 +2405,12 @@
 
         bindPhotoUploader(root, form, '상담_' + (form.studentName || ''), draw);
 
+        root.querySelector('#btnCopyOneCns')?.addEventListener('click', () => {
+          const st = students.find(s => s.id === form.studentId);
+          const sLbl = st ? `${st.num}번 ${st.name}` : form.studentName;
+          const txt = `[${form.date} 학부모상담 / ${form.method}(${form.target})] ${sLbl}\n${form.content}${form.followUp ? '\n- 후속조치: ' + form.followUp : ''}`;
+          copyTextToClipboard(txt, '학부모 상담 기록을 복사했습니다.');
+        });
         root.querySelector('#btnDelCns')?.addEventListener('click', async () => {
           if (!confirm('이 상담 기록을 삭제할까요?')) return;
           const btn = root.querySelector('#btnDelCns'); btn.disabled = true; btn.textContent = '삭제 중...';
