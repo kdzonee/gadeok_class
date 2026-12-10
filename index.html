@@ -230,6 +230,8 @@
       // 탭1: 출결 필터
       attSubView: 'calendar', // 'calendar' | 'list' | 'matrix'
       attCalYm: todayIso().slice(0, 7),
+      attTerm: 'all', // 'all' | '1' (3~7월) | '2' (8~2월)
+      attApplyFilter: 'all', // 'all' | 'applied' | 'skipped'
       attMonth: '', // '' = 전체, 'YYYY-MM'
       attStudentId: '',
       attType: '',
@@ -525,6 +527,7 @@
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         if (!parsed || !parsed.data) return null;
+        if (Array.isArray(parsed.data.attendance)) parsed.data.attendance = parsed.data.attendance.map(unpackAttendance);
         return parsed;
       } catch (e) { return null; }
     }
@@ -566,7 +569,7 @@
         state.data = {
           className: res.data.className || APP_CONFIG.DEFAULT_CLASS_NAME,
           students: res.data.students || [],
-          attendance: res.data.attendance || [],
+          attendance: (res.data.attendance || []).map(unpackAttendance),
           logs: res.data.logs || [],
           counsels: res.data.counsels || []
         };
@@ -606,7 +609,7 @@
         state.data = {
           className: res.data.className || APP_CONFIG.DEFAULT_CLASS_NAME,
           students: res.data.students || [],
-          attendance: res.data.attendance || [],
+          attendance: (res.data.attendance || []).map(unpackAttendance),
           logs: res.data.logs || [],
           counsels: res.data.counsels || []
         };
@@ -715,6 +718,28 @@
     /* ============================================================================
      * 탭 1: 📅 출결 · 서류 대조 (핵심)
      * ========================================================================== */
+    /* ★ 출결 반영 여부(나이스 반영 vs 기록만·미반영) 패킹/언패킹
+     * Apps Script(Code.gs) 수정 없이 기존 docType 컬럼에 '[미반영]|' 접두사로 안전하게 저장 */
+    function unpackAttendance(a) {
+      if (!a) return a;
+      const raw = String(a.docType || '결석신고서');
+      if (raw.startsWith('[미반영]|')) {
+        return { ...a, docType: raw.slice(6) || '서류 불필요', applyToNeis: false };
+      }
+      return { ...a, docType: raw, applyToNeis: a.applyToNeis !== false };
+    }
+
+    function packDocType(docType, applyToNeis) {
+      const clean = String(docType || '결석신고서').replace(/^\[미반영\]\|/, '');
+      return applyToNeis === false ? '[미반영]|' + clean : clean;
+    }
+
+    function getTermOfDate(iso) {
+      if (!iso || iso.length < 7) return '2';
+      const m = Number(iso.slice(5, 7));
+      return (m >= 3 && m <= 7) ? '1' : '2';
+    }
+
     function shiftMonth(ym, delta) {
       const [y, m] = ym.split('-').map(Number);
       const dt = new Date(y, m - 1 + delta, 1);
@@ -733,19 +758,23 @@
 
     function renderAttendanceTab() {
       const el = document.getElementById('tab-attendance');
-      const all = [...(state.data.attendance || [])].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
+      const all = [...(state.data.attendance || [])].map(unpackAttendance)
+        .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
       const students = getActiveStudents();
 
       const months = [...new Set(all.map(x => (x.date || '').slice(0, 7)).filter(Boolean))].sort().reverse();
-      const pendingDocAll = all.filter(x => !x.docSubmitted && x.docType !== '서류 불필요').length;
-      const curYm = todayIso().slice(0, 7);
-      const thisMonthCnt = all.filter(x => (x.date || '').startsWith(curYm)).length;
+      const appliedAll = all.filter(x => x.applyToNeis !== false);
+      const skippedAll = all.filter(x => x.applyToNeis === false);
+      const pendingDocAll = appliedAll.filter(x => !x.docSubmitted && x.docType !== '서류 불필요').length;
 
       const filtered = all.filter(x => {
+        if (state.attTerm !== 'all' && getTermOfDate(x.date) !== state.attTerm) return false;
+        if (state.attApplyFilter === 'applied' && x.applyToNeis === false) return false;
+        if (state.attApplyFilter === 'skipped' && x.applyToNeis !== false) return false;
         if (state.attSubView !== 'calendar' && state.attMonth && !(x.date || '').startsWith(state.attMonth)) return false;
         if (state.attStudentId && x.studentId !== state.attStudentId) return false;
         if (state.attType && x.type !== state.attType) return false;
-        if (state.attOnlyPendingDoc && (x.docSubmitted || x.docType === '서류 불필요')) return false;
+        if (state.attOnlyPendingDoc && (x.applyToNeis === false || x.docSubmitted || x.docType === '서류 불필요')) return false;
         if (state.attSearch) {
           const q = state.attSearch.toLowerCase();
           const txt = `${x.studentName} ${x.type} ${x.reason} ${x.docType} ${x.date}`.toLowerCase();
@@ -754,6 +783,7 @@
         return true;
       });
 
+      const curYm = todayIso().slice(0, 7);
       let contentHtml = '';
       if (state.attSubView === 'calendar') {
         const ym = state.attCalYm || curYm;
@@ -771,7 +801,9 @@
         });
 
         const monthFiltered = filtered.filter(x => (x.date || '').startsWith(ym));
-        const monthPending = monthFiltered.filter(x => !x.docSubmitted && x.docType !== '서류 불필요').length;
+        const monthApplied = monthFiltered.filter(x => x.applyToNeis !== false);
+        const monthSkipped = monthFiltered.length - monthApplied.length;
+        const monthPending = monthApplied.filter(x => !x.docSubmitted && x.docType !== '서류 불필요').length;
 
         const cells = [];
         for (let i = 0; i < firstDow; i++) {
@@ -801,14 +833,18 @@
             : 'bg-white hover:bg-[#F8FAFC]';
 
           const chipsHtml = dayItems.map(item => {
-            const needDoc = !item.docSubmitted && item.docType !== '서류 불필요';
+            const isSkipped = item.applyToNeis === false;
+            const needDoc = !isSkipped && !item.docSubmitted && item.docType !== '서류 불필요';
             const st = (state.data.students || []).find(s => s.id === item.studentId);
             const stName = st ? st.name : (item.studentName || '미지정');
+            const chipCls = isSkipped
+              ? 'bg-slate-100 text-slate-500 border-dashed border-slate-400 opacity-75'
+              : `${getAttTypeBadgeCls(item.type)} ${needDoc ? 'ring-1 ring-red-400' : ''}`;
             return `
               <button type="button" data-edit-att="${esc(item.id)}" onclick="event.stopPropagation()"
-                title="${esc(stName)} · ${esc(item.type)}${item.reason ? ' (' + esc(stripZeroWidth(item.reason)) + ')' : ''}${needDoc ? ' [서류 미수합]' : ''}"
-                class="w-full text-left px-1.5 py-0.5 rounded-md text-[10.5px] sm:text-[11px] font-bold border leading-tight truncate flex items-center justify-between gap-1 transition hover:brightness-95 ${getAttTypeBadgeCls(item.type)} ${needDoc ? 'ring-1 ring-red-400' : ''}">
-                <span class="truncate">${esc(stName)}<span class="hidden sm:inline opacity-80">(${esc(getShortAttLabel(item.type))})</span></span>
+                title="${esc(stName)} · ${esc(item.type)}${isSkipped ? ' [미반영·기록만]' : ''}${item.reason ? ' (' + esc(stripZeroWidth(item.reason)) + ')' : ''}${needDoc ? ' [서류 미수합]' : ''}"
+                class="w-full text-left px-1.5 py-0.5 rounded-md text-[10.5px] sm:text-[11px] font-bold border leading-tight truncate flex items-center justify-between gap-1 transition hover:brightness-95 ${chipCls}">
+                <span class="truncate ${isSkipped ? 'line-through decoration-slate-400' : ''}">${isSkipped ? '📝' : ''}${esc(stName)}<span class="hidden sm:inline opacity-80">(${esc(getShortAttLabel(item.type))})</span></span>
                 ${needDoc ? '<span class="shrink-0 w-1.5 h-1.5 rounded-full bg-red-500" title="서류 미수합"></span>' : ''}
               </button>`;
           }).join('');
@@ -839,19 +875,20 @@
                 <button type="button" id="btnCalToday" class="ml-1 px-2.5 py-1 rounded-xl text-xs font-bold bg-amber-400 hover:bg-amber-300 text-[#1E3A5F] transition">오늘</button>
               </div>
               <div class="flex flex-wrap items-center gap-2 text-xs">
-                <span class="px-2.5 py-0.5 rounded-lg bg-white/15 font-bold">이 달 출결 ${monthFiltered.length}건</span>
+                <span class="px-2.5 py-0.5 rounded-lg bg-white/15 font-bold">반영 ${monthApplied.length}건${monthSkipped > 0 ? ` · 미반영 ${monthSkipped}건` : ''}</span>
                 ${monthPending > 0 ? `<span class="px-2.5 py-0.5 rounded-lg bg-red-500/90 text-white font-extrabold">🔴 미수합 ${monthPending}건</span>` : '<span class="px-2.5 py-0.5 rounded-lg bg-emerald-500/30 text-emerald-100 font-bold">서류 완료 ✓</span>'}
               </div>
             </div>
 
             <div class="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 font-semibold">
-              <span>💡 <strong>날짜 칸 클릭:</strong> 해당 날짜 출결 바로 등록 · <strong>학생 칩 클릭:</strong> 수정/삭제/서류수합</span>
+              <span>💡 <strong>날짜 칸 클릭:</strong> 출결 바로 등록 · <strong>학생 칩 클릭:</strong> 수정 / 출결반영·미반영 전환</span>
               <div class="flex flex-wrap items-center gap-2">
                 <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-amber-200 border border-amber-400"></span>질병</span>
                 <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-emerald-200 border border-emerald-400"></span>출석인정</span>
                 <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-red-200 border border-red-400"></span>미인정</span>
                 <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-sky-200 border border-sky-400"></span>지각·조퇴</span>
-                <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-red-500"></span>서류 미수합</span>
+                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-slate-100 border border-dashed border-slate-400"></span>미반영(기록만)</span>
+                <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-red-500"></span>미수합</span>
               </div>
             </div>
 
@@ -868,45 +905,47 @@
             <div class="grid grid-cols-7 border-l border-slate-200/80">${cells.join('')}</div>
           </div>`;
       } else if (state.attSubView === 'matrix') {
-        // 학기말 대조표: 학생별 출결 누계 + 미수합 서류 수
+        const termLabel = state.attTerm === '1' ? '1학기(3~7월)' : state.attTerm === '2' ? '2학기(8~2월)' : '전체 학기';
         const matrixRows = students.map(st => {
-          const stAtt = filtered.filter(a => a.studentId === st.id);
-          const sick = stAtt.filter(a => a.type === '질병결석').length;
-          const approved = stAtt.filter(a => a.type.startsWith('출석인정')).length;
-          const unexcused = stAtt.filter(a => a.type === '미인정결석').length;
-          const other = stAtt.filter(a => a.type === '기타결석').length;
-          const lateEarly = stAtt.filter(a => ['지각', '조퇴', '결과'].includes(a.type)).length;
-          const pending = stAtt.filter(a => !a.docSubmitted && a.docType !== '서류 불필요').length;
-          const total = stAtt.length;
-          return { st, sick, approved, unexcused, other, lateEarly, pending, total, dates: stAtt.map(a => `${a.date.slice(5)}(${a.type.slice(0,2)})`).slice(0, 6) };
+          const stAll = filtered.filter(a => a.studentId === st.id);
+          const stApplied = stAll.filter(a => a.applyToNeis !== false);
+          const skipped = stAll.length - stApplied.length;
+          const sick = stApplied.filter(a => a.type === '질병결석').length;
+          const approved = stApplied.filter(a => a.type.startsWith('출석인정')).length;
+          const unexcused = stApplied.filter(a => a.type === '미인정결석').length;
+          const lateEarly = stApplied.filter(a => ['지각', '조퇴', '결과'].includes(a.type)).length;
+          const pending = stApplied.filter(a => !a.docSubmitted && a.docType !== '서류 불필요').length;
+          const total = stApplied.length;
+          return { st, sick, approved, unexcused, lateEarly, pending, total, skipped, dates: stApplied.map(a => `${a.date.slice(5)}(${getShortAttLabel(a.type)})`).slice(0, 6) };
         });
 
         contentHtml = `
           <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <div class="px-4 py-3 bg-[#EBF0F7]/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 class="text-sm font-extrabold text-[#1E3A5F]">📊 학기말 종이 서류 · 나이스 대조표</h3>
-                <p class="text-[11px] text-slate-500">현재 필터(${state.attMonth || '전체 기간'}) 기준 학생별 출결 누계 및 미수합 서류 현황입니다.</p>
+                <h3 class="text-sm font-extrabold text-[#1E3A5F]">📊 학기말 종이 서류 · 나이스 대조표 (${termLabel}${state.attMonth ? ' · ' + state.attMonth : ''})</h3>
+                <p class="text-[11px] text-slate-500"><strong>'출결 반영'</strong>으로 체크된 건만 공식 누계에 집계되며, '기록만(미반영)' 건은 별도 열에 표시됩니다.</p>
               </div>
               <button type="button" id="btnExportAttCsv" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-[#1E3A5F] hover:bg-[#3B5998] text-white transition">📥 대조표 엑셀(CSV) 내보내기</button>
             </div>
             <div class="overflow-x-auto custom-scroll">
-              <table class="w-full text-left border-collapse min-w-[780px]">
+              <table class="w-full text-left border-collapse min-w-[840px]">
                 <thead>
                   <tr class="bg-slate-50 text-slate-600 text-xs font-extrabold border-b border-slate-200">
                     <th class="py-2.5 px-3 text-center w-14">번호</th>
                     <th class="py-2.5 px-3 w-24">이름</th>
-                    <th class="py-2.5 px-2 text-center w-16">합계</th>
+                    <th class="py-2.5 px-2 text-center w-16">반영합계</th>
                     <th class="py-2.5 px-2 text-center w-16 text-amber-700">질병</th>
                     <th class="py-2.5 px-2 text-center w-20 text-emerald-700">출석인정</th>
                     <th class="py-2.5 px-2 text-center w-16 text-red-600">미인정</th>
                     <th class="py-2.5 px-2 text-center w-20 text-sky-700">지각·조퇴</th>
+                    <th class="py-2.5 px-2 text-center w-20 text-slate-500">미반영</th>
                     <th class="py-2.5 px-2 text-center w-24 text-red-700">서류 미수합</th>
-                    <th class="py-2.5 px-3">최근 출결 날짜</th>
+                    <th class="py-2.5 px-3">최근 반영 날짜</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 text-xs sm:text-[13px]">
-                  ${matrixRows.length === 0 ? `<tr><td colspan="9" class="py-10 text-center text-slate-400">등록된 학생이 없습니다. [학생 · 통합이력] 탭에서 명단을 먼저 등록해 주세요.</td></tr>` : matrixRows.map(r => `
+                  ${matrixRows.length === 0 ? `<tr><td colspan="10" class="py-10 text-center text-slate-400">등록된 학생이 없습니다.</td></tr>` : matrixRows.map(r => `
                     <tr class="hover:bg-slate-50 cursor-pointer ${r.pending > 0 ? 'bg-red-50/35' : ''}" data-jump-student="${esc(r.st.id)}">
                       <td class="py-2.5 px-3 text-center font-bold text-slate-500">${r.st.num}</td>
                       <td class="py-2.5 px-3 font-extrabold text-slate-800">${esc(r.st.name)}</td>
@@ -915,6 +954,7 @@
                       <td class="py-2.5 px-2 text-center font-bold ${r.approved ? 'text-emerald-700' : 'text-slate-300'}">${r.approved || '-'}</td>
                       <td class="py-2.5 px-2 text-center font-bold ${r.unexcused ? 'text-red-600' : 'text-slate-300'}">${r.unexcused || '-'}</td>
                       <td class="py-2.5 px-2 text-center font-bold ${r.lateEarly ? 'text-sky-700' : 'text-slate-300'}">${r.lateEarly || '-'}</td>
+                      <td class="py-2.5 px-2 text-center font-bold ${r.skipped ? 'text-slate-500' : 'text-slate-300'}">${r.skipped ? r.skipped + '건' : '-'}</td>
                       <td class="py-2.5 px-2 text-center">${r.pending > 0 ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-red-100 text-red-700 border border-red-300">미수합 ${r.pending}건</span>` : (r.total > 0 ? '<span class="text-emerald-600 font-bold text-xs">완료 ✓</span>' : '<span class="text-slate-300">-</span>')}</td>
                       <td class="py-2.5 px-3 text-[11px] text-slate-500">${r.dates.length ? esc(r.dates.join(', ')) + (r.total > 6 ? ' ...' : '') : '-'}</td>
                     </tr>`).join('')}
@@ -923,9 +963,13 @@
             </div>
           </div>`;
       } else {
-        // 기록 목록 (PC 표형 + 모바일 카드형)
         const tableRows = filtered.map(item => {
+          const isSkipped = item.applyToNeis === false;
           const noDocNeed = item.docType === '서류 불필요';
+          const applyBtn = `<button type="button" data-toggle-apply="${esc(item.id)}" data-cur="${isSkipped ? '0' : '1'}"
+              class="px-2 py-1 rounded-lg text-[11px] font-extrabold border transition ${isSkipped ? 'bg-slate-100 text-slate-500 border-dashed border-slate-400 hover:bg-slate-200' : 'bg-[#EBF0F7] text-[#1E3A5F] border-[#3B5998]/40 hover:bg-sky-100'}">
+              ${isSkipped ? '📝 미반영' : '✅ 반영'}
+            </button>`;
           const docBtn = noDocNeed
             ? `<span class="px-2 py-0.5 rounded-lg text-[11px] font-bold bg-slate-100 text-slate-400">불필요</span>`
             : `<button type="button" data-toggle-doc="${esc(item.id)}" data-cur="${item.docSubmitted ? '1' : '0'}"
@@ -933,45 +977,48 @@
                 ${item.docSubmitted ? '✓ 수합완료' : '⬜ 미수합'}
               </button>`;
           return `
-            <tr data-edit-att="${esc(item.id)}" class="hover:bg-[#EBF0F7]/40 cursor-pointer transition ${!item.docSubmitted && !noDocNeed ? 'bg-red-50/25' : ''}">
+            <tr data-edit-att="${esc(item.id)}" class="hover:bg-[#EBF0F7]/40 cursor-pointer transition ${isSkipped ? 'bg-slate-50/75 opacity-75' : (!item.docSubmitted && !noDocNeed ? 'bg-red-50/25' : '')}">
               <td class="py-2.5 px-3 font-bold text-slate-700 whitespace-nowrap">${formatKoreanDate(item.date)}</td>
               <td class="py-2.5 px-3 font-extrabold text-[#1E3A5F] whitespace-nowrap">${esc(getStudentLabel(item.studentId, item.studentName))}</td>
-              <td class="py-2.5 px-2 text-center whitespace-nowrap"><span class="px-2 py-0.5 rounded-lg text-[11px] font-extrabold border ${getAttTypeBadgeCls(item.type)}">${esc(item.type)}</span></td>
+              <td class="py-2.5 px-2 text-center whitespace-nowrap"><span class="px-2 py-0.5 rounded-lg text-[11px] font-extrabold border ${isSkipped ? 'bg-slate-100 text-slate-500 border-dashed border-slate-400 line-through' : getAttTypeBadgeCls(item.type)}">${esc(item.type)}</span></td>
               <td class="py-2.5 px-3 text-slate-700 leading-snug">
                 <div>${formatRichText(item.reason) || '<span class="text-slate-400">-</span>'}</div>
                 ${(item.photos?.length || item.videoUrl) ? `<div class="flex flex-wrap gap-1 mt-1">${renderMediaBadgesHtml(item.photos, item.videoUrl)}</div>` : ''}
               </td>
+              <td class="py-2.5 px-2 text-center whitespace-nowrap" onclick="event.stopPropagation()">${applyBtn}</td>
               <td class="py-2.5 px-2 text-center text-xs font-semibold text-slate-600 whitespace-nowrap">${esc(item.docType)}</td>
               <td class="py-2.5 px-2 text-center whitespace-nowrap" onclick="event.stopPropagation()">${docBtn}</td>
             </tr>`;
         }).join('');
 
         const mobileCards = filtered.map(item => {
+          const isSkipped = item.applyToNeis === false;
           const noDocNeed = item.docType === '서류 불필요';
           return `
-            <article data-edit-att="${esc(item.id)}" class="bg-white rounded-2xl border ${!item.docSubmitted && !noDocNeed ? 'border-red-300 ring-1 ring-red-200' : 'border-slate-200'} p-3.5 shadow-sm space-y-2 cursor-pointer">
+            <article data-edit-att="${esc(item.id)}" class="bg-white rounded-2xl border ${isSkipped ? 'border-dashed border-slate-400 bg-slate-50/70 opacity-80' : (!item.docSubmitted && !noDocNeed ? 'border-red-300 ring-1 ring-red-200' : 'border-slate-200')} p-3.5 shadow-sm space-y-2 cursor-pointer">
               <div class="flex items-center justify-between gap-2">
                 <div class="flex items-center gap-2">
                   <span class="text-xs font-extrabold text-slate-500">${formatKoreanDate(item.date)}</span>
                   <span class="text-sm font-extrabold text-[#1E3A5F]">${esc(getStudentLabel(item.studentId, item.studentName))}</span>
                 </div>
-                <span class="px-2 py-0.5 rounded-lg text-[11px] font-extrabold border ${getAttTypeBadgeCls(item.type)}">${esc(item.type)}</span>
+                <span class="px-2 py-0.5 rounded-lg text-[11px] font-extrabold border ${isSkipped ? 'bg-slate-100 text-slate-500 border-dashed border-slate-400 line-through' : getAttTypeBadgeCls(item.type)}">${esc(item.type)}</span>
               </div>
               ${item.reason ? `<div class="text-xs sm:text-[13px] text-slate-700 leading-relaxed">${formatRichText(item.reason)}</div>` : ''}
               <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="text-[11px] font-bold text-slate-500">서류: ${esc(item.docType)}</span>
+                <div class="flex flex-wrap items-center gap-1.5" onclick="event.stopPropagation()">
+                  <button type="button" data-toggle-apply="${esc(item.id)}" data-cur="${isSkipped ? '0' : '1'}" class="px-2 py-0.5 rounded-lg text-[11px] font-extrabold border ${isSkipped ? 'bg-slate-100 text-slate-500 border-dashed border-slate-400' : 'bg-[#EBF0F7] text-[#1E3A5F] border-[#3B5998]/40'}">${isSkipped ? '📝 미반영' : '✅ 출결반영'}</button>
+                  <span class="text-[11px] font-bold text-slate-500">${esc(item.docType)}</span>
                   ${renderMediaBadgesHtml(item.photos, item.videoUrl)}
                 </div>
                 <div onclick="event.stopPropagation()">
-                  ${noDocNeed ? '<span class="text-[11px] text-slate-400 font-bold">서류 불필요</span>' : `<button type="button" data-toggle-doc="${esc(item.id)}" data-cur="${item.docSubmitted ? '1' : '0'}" class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold border ${item.docSubmitted ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : 'bg-red-50 text-red-700 border-red-300'}">${item.docSubmitted ? '✓ 수합완료' : '⬜ 미수합'}</button>`}
+                  ${noDocNeed ? '<span class="text-[11px] text-slate-400 font-bold">불필요</span>' : `<button type="button" data-toggle-doc="${esc(item.id)}" data-cur="${item.docSubmitted ? '1' : '0'}" class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold border ${item.docSubmitted ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : 'bg-red-50 text-red-700 border-red-300'}">${item.docSubmitted ? '✓ 수합완료' : '⬜ 미수합'}</button>`}
                 </div>
               </div>
             </article>`;
         }).join('');
 
         contentHtml = filtered.length === 0
-          ? `<div class="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2"><div class="text-sm font-extrabold text-slate-600">등록된 출결 기록이 없습니다.</div><p class="text-xs text-slate-400">달력에서 날짜를 클릭하거나 상단 [+ 출결 기록] 버튼으로 등록해 보세요.</p></div>`
+          ? `<div class="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2"><div class="text-sm font-extrabold text-slate-600">조건에 해당하는 출결 기록이 없습니다.</div><p class="text-xs text-slate-400">달력에서 날짜를 클릭하거나 상단 [+ 출결 기록] 버튼으로 등록해 보세요.</p></div>`
           : `
             <div class="hidden lg:block bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               <div class="overflow-x-auto custom-scroll">
@@ -982,8 +1029,9 @@
                       <th class="py-2.5 px-3 w-28">학생</th>
                       <th class="py-2.5 px-2 text-center w-32">출결 구분</th>
                       <th class="py-2.5 px-3">사유 · 증빙 첨부</th>
+                      <th class="py-2.5 px-2 text-center w-24">출결 반영</th>
                       <th class="py-2.5 px-2 text-center w-32">제출 서류</th>
-                      <th class="py-2.5 px-2 text-center w-28">수합 체크</th>
+                      <th class="py-2.5 px-2 text-center w-24">수합 체크</th>
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-slate-100 text-[13px]">${tableRows}</tbody>
@@ -997,15 +1045,19 @@
         <!-- 상단 요약 카드 -->
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
-            <div class="text-[11px] font-bold text-slate-400">전체 출결 기록</div>
-            <div class="text-2xl font-extrabold text-[#1E3A5F] mt-1">${all.length}<span class="text-xs font-bold text-slate-400 ml-1">건</span></div>
+            <div class="text-[11px] font-bold text-slate-400">출결 반영 / 미반영</div>
+            <div class="text-2xl font-extrabold text-[#1E3A5F] mt-1">${appliedAll.length}<span class="text-xs font-bold text-slate-400 ml-1">건</span>${skippedAll.length > 0 ? `<span class="text-xs font-bold text-slate-400 ml-1.5">(미반영 ${skippedAll.length})</span>` : ''}</div>
           </div>
-          <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
-            <div class="text-[11px] font-bold text-slate-400">이번 달 출결</div>
-            <div class="text-2xl font-extrabold text-[#3B5998] mt-1">${thisMonthCnt}<span class="text-xs font-bold text-slate-400 ml-1">건</span></div>
+          <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm flex flex-col justify-between">
+            <div class="text-[11px] font-bold text-slate-400">학기 빠른 선택</div>
+            <div class="inline-flex rounded-xl bg-slate-100 p-1 mt-1 gap-0.5">
+              <button type="button" data-attterm="all" class="flex-1 py-1 rounded-lg text-[11px] font-extrabold transition ${state.attTerm === 'all' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">전체</button>
+              <button type="button" data-attterm="1" class="flex-1 py-1 rounded-lg text-[11px] font-extrabold transition ${state.attTerm === '1' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">1학기</button>
+              <button type="button" data-attterm="2" class="flex-1 py-1 rounded-lg text-[11px] font-extrabold transition ${state.attTerm === '2' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">2학기</button>
+            </div>
           </div>
           <div class="${pendingDocAll > 0 ? 'bg-[#FFF5F5] border-red-300' : 'bg-emerald-50 border-emerald-200'} rounded-2xl border p-3.5 shadow-sm cursor-pointer" id="cardPendingDoc">
-            <div class="text-[11px] font-extrabold ${pendingDocAll > 0 ? 'text-red-700' : 'text-emerald-700'}">증빙서류 미수합</div>
+            <div class="text-[11px] font-extrabold ${pendingDocAll > 0 ? 'text-red-700' : 'text-emerald-700'}">반영 건 서류 미수합</div>
             <div class="text-2xl font-extrabold ${pendingDocAll > 0 ? 'text-red-600' : 'text-emerald-700'} mt-1">${pendingDocAll}<span class="text-xs font-bold ml-1">건</span></div>
           </div>
           <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm flex flex-col justify-between">
@@ -1034,6 +1086,11 @@
               <option value="">전체 구분</option>
               ${ATT_TYPES.map(t => `<option value="${t}" ${state.attType === t ? 'selected' : ''}>${t}</option>`).join('')}
             </select>
+            <select id="attApplySel" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-700">
+              <option value="all" ${state.attApplyFilter === 'all' ? 'selected' : ''}>반영+미반영</option>
+              <option value="applied" ${state.attApplyFilter === 'applied' ? 'selected' : ''}>✅ 출결반영만</option>
+              <option value="skipped" ${state.attApplyFilter === 'skipped' ? 'selected' : ''}>📝 미반영만</option>
+            </select>
             <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-red-200 bg-[#FFF5F5] cursor-pointer select-none">
               <input type="checkbox" id="attPendingChk" ${state.attOnlyPendingDoc ? 'checked' : ''} class="w-3.5 h-3.5 rounded text-red-600" />
               <span class="text-xs font-extrabold text-red-700">미수합 서류만</span>
@@ -1050,16 +1107,17 @@
       `;
 
       el.querySelectorAll('[data-attview]').forEach(b => b.addEventListener('click', () => { state.attSubView = b.dataset.attview; renderAttendanceTab(); }));
+      el.querySelectorAll('[data-attterm]').forEach(b => b.addEventListener('click', () => { state.attTerm = b.dataset.attterm; renderAttendanceTab(); }));
       el.querySelector('#cardPendingDoc').addEventListener('click', () => { state.attOnlyPendingDoc = !state.attOnlyPendingDoc; renderAttendanceTab(); });
       el.querySelector('#attMonthSel')?.addEventListener('change', e => { state.attMonth = e.target.value; renderAttendanceTab(); });
       el.querySelector('#attStudentSel').addEventListener('change', e => { state.attStudentId = e.target.value; renderAttendanceTab(); });
       el.querySelector('#attTypeSel').addEventListener('change', e => { state.attType = e.target.value; renderAttendanceTab(); });
+      el.querySelector('#attApplySel').addEventListener('change', e => { state.attApplyFilter = e.target.value; renderAttendanceTab(); });
       el.querySelector('#attPendingChk').addEventListener('change', e => { state.attOnlyPendingDoc = e.target.checked; renderAttendanceTab(); });
       el.querySelector('#attSearchIn').addEventListener('input', e => { state.attSearch = e.target.value; renderAttendanceTab(); });
       el.querySelector('#btnAddAttInline').addEventListener('click', () => openAttendanceModal(null));
       el.querySelector('#btnExportAttCsv')?.addEventListener('click', () => exportAttendanceCsv(filtered));
 
-      // 달력 월 이동 & 날짜 클릭 등록
       el.querySelector('#btnCalPrev')?.addEventListener('click', () => { state.attCalYm = shiftMonth(state.attCalYm || curYm, -1); renderAttendanceTab(); });
       el.querySelector('#btnCalNext')?.addEventListener('click', () => { state.attCalYm = shiftMonth(state.attCalYm || curYm, 1); renderAttendanceTab(); });
       el.querySelector('#btnCalToday')?.addEventListener('click', () => { state.attCalYm = todayIso().slice(0, 7); renderAttendanceTab(); });
@@ -1075,6 +1133,28 @@
       el.querySelectorAll('[data-jump-student]').forEach(row => row.addEventListener('click', () => {
         state.selectedStudentId = row.dataset.jumpStudent;
         switchTab('students');
+      }));
+
+      // 1-click 출결 반영 / 미반영 토글 (Apps Script 수정 없이 updateAttendance 호출)
+      el.querySelectorAll('[data-toggle-apply]').forEach(btn => btn.addEventListener('click', async () => {
+        const id = btn.dataset.toggleApply;
+        const nextApply = btn.dataset.cur !== '1';
+        const item = state.data.attendance.find(x => x.id === id);
+        if (!item) return;
+        btn.disabled = true;
+        try {
+          const packedDoc = packDocType(item.docType, nextApply);
+          const res = await callApi('updateAttendance', {
+            id: item.id, date: item.date, studentId: item.studentId, studentName: item.studentName,
+            type: item.type, reason: safeSheetText(item.reason), docType: packedDoc,
+            docSubmitted: item.docSubmitted, photos: item.photos || [], videoUrl: item.videoUrl || ''
+          });
+          if (!res.ok) throw new Error(res.message);
+          item.applyToNeis = nextApply;
+          state.updatedAt = res.updatedAt || state.updatedAt;
+          saveDataCache(); updateSyncBadge(); renderAttendanceTab();
+          showToast(nextApply ? '✅ 나이스 출결 반영으로 전환했습니다.' : '📝 미반영(기록만 보관)으로 전환했습니다.', 'ok');
+        } catch (err) { showToast('변경 실패: ' + err.message, 'err'); btn.disabled = false; }
       }));
 
       el.querySelectorAll('[data-toggle-doc]').forEach(btn => btn.addEventListener('click', async () => {
@@ -1823,8 +1903,9 @@
         studentName: (existingOrPreset && existingOrPreset.studentName) || (students.find(s => s.id === defStudentId)?.name || ''),
         type: (existingOrPreset && existingOrPreset.type) || '질병결석',
         reason: stripZeroWidth((existingOrPreset && existingOrPreset.reason) || ''),
-        docType: (existingOrPreset && existingOrPreset.docType) || '결석신고서',
+        docType: (existingOrPreset && unpackAttendance(existingOrPreset).docType) || '결석신고서',
         docSubmitted: !!(existingOrPreset && existingOrPreset.docSubmitted),
+        applyToNeis: existingOrPreset ? unpackAttendance(existingOrPreset).applyToNeis : true,
         photos: existingOrPreset && Array.isArray(existingOrPreset.photos) ? [...existingOrPreset.photos] : [],
         videoUrl: (existingOrPreset && existingOrPreset.videoUrl) || ''
       };
@@ -1883,6 +1964,14 @@
                   <input type="text" id="attReason" value="${esc(form.reason)}" placeholder="예: 감기 몸살 병원 진료, 가족동반 제주 체험학습" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm" />
                 </div>
 
+                <label class="flex items-start gap-2.5 p-3 rounded-xl border ${form.applyToNeis ? 'border-[#3B5998]/40 bg-[#EBF0F7]/60' : 'border-dashed border-slate-400 bg-slate-100'} cursor-pointer select-none">
+                  <input type="checkbox" id="attApplyChk" ${form.applyToNeis ? 'checked' : ''} class="mt-0.5 w-4 h-4 rounded text-[#1E3A5F]" />
+                  <div>
+                    <div class="text-xs sm:text-sm font-extrabold ${form.applyToNeis ? 'text-[#1E3A5F]' : 'text-slate-600'}">${form.applyToNeis ? '✅ 나이스(출결)에 실제 반영' : '📝 출결 미반영 (기록만 보관)'}</div>
+                    <div class="text-[11px] text-slate-500">서류 미비·담임 재량 등으로 그냥 넘길 건은 체크를 해제하면 기록은 남되 대조표 누계에서 제외됩니다.</div>
+                  </div>
+                </label>
+
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                   <div class="space-y-1">
                     <label class="text-xs font-extrabold text-slate-600">증빙 서류 종류</label>
@@ -1923,6 +2012,7 @@
         root.querySelectorAll('[data-atype]').forEach(b => b.addEventListener('click', () => { form.type = b.dataset.atype; draw(); }));
         root.querySelector('#attReason').addEventListener('input', e => { form.reason = e.target.value; });
         root.querySelector('#attDocType').addEventListener('change', e => { form.docType = e.target.value; });
+        root.querySelector('#attApplyChk').addEventListener('change', e => { form.applyToNeis = e.target.checked; draw(); });
         root.querySelector('#attDocSub').addEventListener('change', e => { form.docSubmitted = e.target.checked; draw(); });
         bindPhotoUploader(root, form, '출결_' + (form.studentName || ''), draw);
 
@@ -1945,24 +2035,25 @@
           const sName = st ? st.name : form.studentName;
           const btn = root.querySelector('#btnSaveAtt'); btn.disabled = true; btn.textContent = '저장 중...';
           try {
+            const packedDoc = packDocType(form.docType, form.applyToNeis);
             if (isEdit) {
               const res = await callApi('updateAttendance', {
                 id: form.id, date: form.date, studentId: form.studentId, studentName: sName,
-                type: form.type, reason: safeSheetText(form.reason), docType: form.docType,
+                type: form.type, reason: safeSheetText(form.reason), docType: packedDoc,
                 docSubmitted: form.docSubmitted, photos: form.photos, videoUrl: form.videoUrl.trim()
               });
               if (!res.ok) throw new Error(res.message);
               const idx = state.data.attendance.findIndex(x => x.id === form.id);
-              if (idx !== -1) state.data.attendance[idx] = res.item;
+              if (idx !== -1) state.data.attendance[idx] = unpackAttendance(res.item);
             } else {
               const items = rangeRes.dates.map(d => ({
                 date: d, studentId: form.studentId, studentName: sName,
-                type: form.type, reason: safeSheetText(form.reason), docType: form.docType,
+                type: form.type, reason: safeSheetText(form.reason), docType: packedDoc,
                 docSubmitted: form.docSubmitted, photos: form.photos, videoUrl: form.videoUrl.trim()
               }));
               const res = await callApi('addAttendance', { items });
               if (!res.ok) throw new Error(res.message);
-              state.data.attendance.push(...(res.items || []));
+              state.data.attendance.push(...(res.items || []).map(unpackAttendance));
             }
             state.updatedAt = state.updatedAt;
             saveDataCache(); updateSyncBadge(); closeModal(); renderAll();
@@ -2502,10 +2593,11 @@
     }
 
     function exportAttendanceCsv(list) {
-      const lines = [['날짜', '학생', '출결구분', '사유', '증빙서류', '서류수합여부', '사진링크', '영상링크']];
-      [...(list || [])].sort((a, b) => (a.date || '').localeCompare(b.date || '')).forEach(a => {
+      const lines = [['날짜', '학기', '학생', '출결구분', '출결반영여부', '사유', '증빙서류', '서류수합여부', '사진링크', '영상링크']];
+      [...(list || [])].map(unpackAttendance).sort((a, b) => (a.date || '').localeCompare(b.date || '')).forEach(a => {
         lines.push([
-          a.date, getStudentLabel(a.studentId, a.studentName), a.type, stripZeroWidth(a.reason || ''),
+          a.date, getTermOfDate(a.date) + '학기', getStudentLabel(a.studentId, a.studentName), a.type,
+          a.applyToNeis === false ? '미반영(기록만)' : '반영', stripZeroWidth(a.reason || ''),
           a.docType, a.docType === '서류 불필요' ? '불필요' : (a.docSubmitted ? '수합완료' : '미수합'),
           (a.photos || []).map(p => p.url).join(' / '), a.videoUrl || ''
         ]);
