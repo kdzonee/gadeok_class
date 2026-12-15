@@ -135,7 +135,7 @@
 
         <nav class="hidden md:flex items-center gap-1.5 pb-2.5 pt-0.5" aria-label="주 메뉴">
           <button type="button" data-tab="attendance" class="desktop-tab-btn px-4 py-2 rounded-xl text-sm font-bold transition flex items-center gap-2 whitespace-nowrap">
-            📅 출결 · 서류 대조
+            📅 출결 · 복무 · 기초학력
           </button>
           <button type="button" data-tab="logs" class="desktop-tab-btn px-4 py-2 rounded-xl text-sm font-bold transition flex items-center gap-2 whitespace-nowrap">
             📝 관찰 · 사안 일지
@@ -172,7 +172,7 @@
     <nav class="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t border-slate-200 shadow-[0_-4px_16px_rgba(15,23,42,0.08)] px-2 py-1.5" aria-label="모바일 하단 메뉴">
       <div class="grid grid-cols-4 gap-1">
         <button type="button" data-tab="attendance" class="mobile-tab-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-bold transition">
-          <span class="text-base leading-none mb-0.5">📅</span>출결·서류
+          <span class="text-base leading-none mb-0.5">📅</span>출결·복무
         </button>
         <button type="button" data-tab="logs" class="mobile-tab-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-bold transition">
           <span class="text-base leading-none mb-0.5">📝</span>관찰·사안
@@ -205,6 +205,10 @@
 
     const ATT_TYPES = ['질병결석', '출석인정(체험)', '출석인정(경조·법정)', '미인정결석', '기타결석', '지각', '조퇴', '결과'];
     const DOC_TYPES = ['결석신고서', '진단서·소견서', '처방전·진료확인서', '체험학습 신청·보고서', '경조사 증빙', '서류 불필요', '기타'];
+    const DUTY_TYPES = ['출장', '조퇴', '연가', '병가', '가족돌봄휴가', '공가·경조', '외출·지각', '방과후 대타', '행사·체험·휴업', '기타'];
+    const DUTY_TIME_PRESETS = ['종일', '오전', '오후', '15:30~', '15:10~15:50'];
+    const BASIC_PERIODS = ['아침', '1교시', '2교시', '3교시', '4교시', '5교시', '6교시', '점심', '방과후'];
+    const TEACHER_STUDENT_ID = '__TEACHER__';
     const LOG_CATS = ['사안', '생활', '학습', '교우', '건강', '칭찬', '기타'];
     const COUNSEL_METHODS = ['전화', '대면', '메신저·하이톡', '가정방문', '기타'];
     const COUNSEL_TARGETS = ['모', '부', '조부모', '보호자', '기타'];
@@ -227,8 +231,8 @@
       updatedAt: '',
       lastFetchMs: 0,
 
-      // 탭1: 출결 필터
-      attSubView: 'calendar', // 'calendar' | 'list' | 'matrix'
+      // 탭1: 출결 · 복무 · 기초학력 필터
+      attSubView: 'calendar', // 'calendar' | 'list' | 'matrix' | 'basic'
       attCalYm: todayIso().slice(0, 7),
       attTerm: 'all', // 'all' | '1' (3~7월) | '2' (8~2월)
       attApplyFilter: 'all', // 'all' | 'applied' | 'skipped'
@@ -237,6 +241,9 @@
       attType: '',
       attOnlyPendingDoc: false,
       attSearch: '',
+      attShowStudent: true,
+      attShowDuty: true,
+      attShowBasic: true,
 
       // 탭2: 관찰·사안 필터
       logSubView: 'calendar', // 'calendar' | 'card'
@@ -669,7 +676,7 @@
 
       const qLabel = document.getElementById('quickAddLabel');
       if (qLabel) {
-        if (tabId === 'attendance') qLabel.textContent = '출결 기록';
+        if (tabId === 'attendance') qLabel.textContent = '출결·복무 기록';
         else if (tabId === 'logs') qLabel.textContent = '관찰·사안 기록';
         else if (tabId === 'counsels') qLabel.textContent = '상담 기록';
         else qLabel.textContent = '학생 등록';
@@ -720,22 +727,143 @@
     }
 
     /* ============================================================================
-     * 탭 1: 📅 출결 · 서류 대조 (핵심)
+     * 탭 1: 📅 출결 · 내 복무 · 기초학력 (감사 자동 대조 포함)
      * ========================================================================== */
-    /* ★ 출결 반영 여부(나이스 반영 vs 기록만·미반영) 패킹/언패킹
-     * Apps Script(Code.gs) 수정 없이 기존 docType 컬럼에 '[미반영]|' 접두사로 안전하게 저장 */
+    /* ★ 출결 반영 여부 · 교사 복무 · 기초학력 패킹/언패킹
+     * Apps Script(Code.gs) 수정 없이 기존 docType 컬럼 접두사로 100% 안전하게 저장
+     * - 학생 출결(반영): '결석신고서' 등
+     * - 학생 출결(미반영): '[미반영]|서류 불필요'
+     * - 교사 복무(내 복무): '[교사복무]|종일' 또는 '[교사복무]|15:30~' (studentId: '__TEACHER__')
+     * - 기초학력 지도: '[기초학력]|5교시' (studentId: 학생ID) */
     function unpackAttendance(a) {
       if (!a) return a;
-      const raw = String(a.docType || '결석신고서');
-      if (raw.startsWith('[미반영]|')) {
-        return { ...a, docType: raw.slice(6) || '서류 불필요', applyToNeis: false };
+      if (a.recordKind === 'duty') {
+        return { ...a, recordKind: 'duty', dutyTime: a.dutyTime || '', docType: '서류 불필요', applyToNeis: false, docSubmitted: true };
       }
-      return { ...a, docType: raw, applyToNeis: a.applyToNeis !== false };
+      if (a.recordKind === 'basic') {
+        return { ...a, recordKind: 'basic', period: a.period || '방과후', docType: '서류 불필요', applyToNeis: false, docSubmitted: true };
+      }
+      const raw = String(a.docType || '결석신고서');
+      if (raw.startsWith('[교사복무]|') || a.studentId === TEACHER_STUDENT_ID) {
+        const dt = raw.startsWith('[교사복무]|') ? raw.slice(7) : '';
+        return { ...a, recordKind: 'duty', dutyTime: dt, docType: '서류 불필요', applyToNeis: false, docSubmitted: true };
+      }
+      if (raw.startsWith('[기초학력]|')) {
+        return { ...a, recordKind: 'basic', period: raw.slice(7) || '방과후', docType: '서류 불필요', applyToNeis: false, docSubmitted: true };
+      }
+      if (raw.startsWith('[미반영]|')) {
+        return { ...a, recordKind: 'student', docType: raw.slice(6) || '서류 불필요', applyToNeis: false };
+      }
+      return { ...a, recordKind: 'student', docType: raw, applyToNeis: a.applyToNeis !== false };
     }
 
     function packDocType(docType, applyToNeis) {
-      const clean = String(docType || '결석신고서').replace(/^\[미반영\]\|/, '');
+      const clean = String(docType || '결석신고서').replace(/^(\[미반영\]|\[교사복무\]|\[기초학력\])\|/, '');
       return applyToNeis === false ? '[미반영]|' + clean : clean;
+    }
+
+    function packDutyDocType(dutyTime) {
+      return '[교사복무]|' + String(dutyTime || '').trim();
+    }
+
+    function packBasicDocType(period) {
+      return '[기초학력]|' + String(period || '방과후').trim();
+    }
+
+    function packAttendanceForStorage(a) {
+      const u = unpackAttendance(a);
+      if (u.recordKind === 'duty') {
+        return { ...u, studentId: TEACHER_STUDENT_ID, studentName: '교사 복무', docType: packDutyDocType(u.dutyTime), docSubmitted: true };
+      }
+      if (u.recordKind === 'basic') {
+        return { ...u, type: '기초학력', docType: packBasicDocType(u.period), docSubmitted: true };
+      }
+      return { ...u, docType: packDocType(u.docType, u.applyToNeis) };
+    }
+
+    function isPartialDuty(dutyItem) {
+      const t = String(dutyItem.type || '');
+      const tm = String(dutyItem.dutyTime || '').trim();
+      if (t === '조퇴' || t === '외출·지각' || t === '방과후 대타') return true;
+      if (tm && tm !== '종일') return true;
+      return false;
+    }
+
+    function getBasicStudentChipCls(studentId, studentName) {
+      const palette = [
+        'bg-indigo-50 text-indigo-800 border-indigo-300',
+        'bg-teal-50 text-teal-800 border-teal-300',
+        'bg-violet-50 text-violet-800 border-violet-300',
+        'bg-cyan-50 text-cyan-800 border-cyan-300',
+        'bg-fuchsia-50 text-fuchsia-800 border-fuchsia-300',
+        'bg-lime-50 text-lime-800 border-lime-400'
+      ];
+      const st = (state.data.students || []).find(s => s.id === studentId);
+      let seed = st ? Number(st.num || 0) : 0;
+      if (!seed) {
+        const key = String(studentId || studentName || '');
+        for (let i = 0; i < key.length; i++) seed += key.charCodeAt(i);
+      }
+      return palette[Math.abs(seed) % palette.length];
+    }
+
+    /* ★ 기초학력 감사 충돌 자동 점검 엔진
+     * - 학생 결석(질병/출석인정/미인정/기타결석) -> level: 'high'
+     * - 학생 조퇴/지각/결과 (또는 미반영 출결기록) -> level: 'warn'
+     * - 교사 종일 복무(출장/연가/병가/가족돌봄휴가/공가/행사) -> level: 'high'
+     * - 교사 시간 복무(조퇴/외출·지각/방과후 대타/오전·오후·시간지정) -> level: 'warn' */
+    function checkBasicConflictFor(date, studentId, studentName, allUnpacked) {
+      const issues = [];
+      if (!date) return { hasConflict: false, severity: 'none', issues };
+      const list = allUnpacked || (state.data.attendance || []).map(unpackAttendance);
+      const stObj = (state.data.students || []).find(s => s.id === studentId);
+      const targetName = (stObj ? stObj.name : (studentName || '')).trim();
+
+      // 1) 같은 날 해당 학생의 출결 기록 확인
+      list.forEach(a => {
+        if (a.recordKind !== 'student' || a.date !== date) return;
+        const sameSt = (studentId && a.studentId === studentId) || (targetName && (a.studentName || '').trim() === targetName);
+        if (!sameSt) return;
+        const isAbsence = !['지각', '조퇴', '결과'].includes(a.type);
+        const level = isAbsence ? 'high' : 'warn';
+        const skipTag = a.applyToNeis === false ? '(미반영)' : '';
+        const reasonStr = stripZeroWidth(a.reason || '');
+        issues.push({
+          level,
+          kind: 'student',
+          label: `학생 ${a.type}${skipTag}`,
+          detail: `${targetName || a.studentName} 학생 ${a.type}${skipTag}${reasonStr ? ' · ' + reasonStr : ''}`
+        });
+      });
+
+      // 2) 같은 날 교사 복무 기록 확인
+      list.forEach(d => {
+        if (d.recordKind !== 'duty' || d.date !== date) return;
+        const partial = isPartialDuty(d);
+        const level = partial ? 'warn' : 'high';
+        const timeStr = d.dutyTime ? ' ' + d.dutyTime : '';
+        const reasonStr = stripZeroWidth(d.reason || '');
+        issues.push({
+          level,
+          kind: 'duty',
+          label: `교사 ${d.type}${timeStr}`,
+          detail: `교사 복무 [${d.type}${timeStr}]${reasonStr ? ' · ' + reasonStr : ''}`
+        });
+      });
+
+      const hasHigh = issues.some(i => i.level === 'high');
+      const severity = hasHigh ? 'high' : (issues.length > 0 ? 'warn' : 'none');
+      return { hasConflict: issues.length > 0, severity, issues };
+    }
+
+    function getDateDayRecords(date, allUnpacked) {
+      const list = allUnpacked || (state.data.attendance || []).map(unpackAttendance);
+      const day = list.filter(x => x.date === date);
+      return {
+        duties: day.filter(x => x.recordKind === 'duty'),
+        students: day.filter(x => x.recordKind === 'student'),
+        basics: day.filter(x => x.recordKind === 'basic')
+      };
     }
 
     function getTermOfDate(iso) {
@@ -766,29 +894,67 @@
         .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
       const students = getActiveStudents();
 
+      const studentAll = all.filter(x => x.recordKind === 'student');
+      const dutyAll = all.filter(x => x.recordKind === 'duty');
+      const basicAll = all.filter(x => x.recordKind === 'basic');
+
+      // 모든 기초학력 기록에 대한 감사 충돌 사전 계산
+      const conflictMap = {};
+      basicAll.forEach(b => {
+        conflictMap[b.id] = checkBasicConflictFor(b.date, b.studentId, b.studentName, all);
+      });
+      const conflictBasicAll = basicAll.filter(b => conflictMap[b.id]?.hasConflict);
+
       const months = [...new Set(all.map(x => (x.date || '').slice(0, 7)).filter(Boolean))].sort().reverse();
-      const appliedAll = all.filter(x => x.applyToNeis !== false);
-      const skippedAll = all.filter(x => x.applyToNeis === false);
+      const appliedAll = studentAll.filter(x => x.applyToNeis !== false);
+      const skippedAll = studentAll.filter(x => x.applyToNeis === false);
       const pendingDocAll = appliedAll.filter(x => !x.docSubmitted && x.docType !== '서류 불필요').length;
 
-      const filtered = all.filter(x => {
+      // 학기/월/검색 공통 필터링
+      const matchCommon = (x) => {
         if (state.attTerm !== 'all' && getTermOfDate(x.date) !== state.attTerm) return false;
-        if (state.attApplyFilter === 'applied' && x.applyToNeis === false) return false;
-        if (state.attApplyFilter === 'skipped' && x.applyToNeis !== false) return false;
         if (state.attSubView !== 'calendar' && state.attMonth && !(x.date || '').startsWith(state.attMonth)) return false;
-        if (state.attStudentId && x.studentId !== state.attStudentId) return false;
-        if (state.attType && x.type !== state.attType) return false;
-        if (state.attOnlyPendingDoc && (x.applyToNeis === false || x.docSubmitted || x.docType === '서류 불필요')) return false;
         if (state.attSearch) {
           const q = state.attSearch.toLowerCase();
-          const txt = `${x.studentName} ${x.type} ${x.reason} ${x.docType} ${x.date}`.toLowerCase();
+          const txt = `${x.studentName || ''} ${x.type || ''} ${x.period || ''} ${x.dutyTime || ''} ${x.reason || ''} ${x.docType || ''} ${x.date || ''}`.toLowerCase();
           if (!txt.includes(q)) return false;
         }
         return true;
+      };
+
+      const filteredStudent = studentAll.filter(x => {
+        if (!matchCommon(x)) return false;
+        if (state.attApplyFilter === 'applied' && x.applyToNeis === false) return false;
+        if (state.attApplyFilter === 'skipped' && x.applyToNeis !== false) return false;
+        if (state.attStudentId && x.studentId !== state.attStudentId) return false;
+        if (state.attType && x.type !== state.attType) return false;
+        if (state.attOnlyPendingDoc && (x.applyToNeis === false || x.docSubmitted || x.docType === '서류 불필요')) return false;
+        return true;
       });
 
+      const filteredDuty = dutyAll.filter(x => {
+        if (!matchCommon(x)) return false;
+        if (state.attOnlyPendingDoc) return false;
+        return true;
+      });
+
+      const filteredBasic = basicAll.filter(x => {
+        if (!matchCommon(x)) return false;
+        if (state.attOnlyPendingDoc) return false;
+        if (state.attStudentId && x.studentId !== state.attStudentId) return false;
+        return true;
+      });
+
+      const filteredCombined = [
+        ...(state.attShowDuty ? filteredDuty : []),
+        ...(state.attShowStudent ? filteredStudent : []),
+        ...(state.attShowBasic ? filteredBasic : [])
+      ].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
+
       const curYm = todayIso().slice(0, 7);
+      const termLabel = state.attTerm === '1' ? '1학기(3~7월)' : state.attTerm === '2' ? '2학기(8~2월)' : '전체 학기';
       let contentHtml = '';
+
       if (state.attSubView === 'calendar') {
         const ym = state.attCalYm || curYm;
         const [cy, cm] = ym.split('-').map(Number);
@@ -796,22 +962,45 @@
         const lastDate = new Date(cy, cm, 0).getDate();
         const todayStr = todayIso();
 
-        const byDate = {};
-        filtered.forEach(item => {
-          if ((item.date || '').startsWith(ym)) {
-            if (!byDate[item.date]) byDate[item.date] = [];
-            byDate[item.date].push(item);
-          }
-        });
+        const byDateDuty = {};
+        const byDateStudent = {};
+        const byDateBasic = {};
+        if (state.attShowDuty) {
+          filteredDuty.forEach(item => {
+            if ((item.date || '').startsWith(ym)) {
+              if (!byDateDuty[item.date]) byDateDuty[item.date] = [];
+              byDateDuty[item.date].push(item);
+            }
+          });
+        }
+        if (state.attShowStudent) {
+          filteredStudent.forEach(item => {
+            if ((item.date || '').startsWith(ym)) {
+              if (!byDateStudent[item.date]) byDateStudent[item.date] = [];
+              byDateStudent[item.date].push(item);
+            }
+          });
+        }
+        if (state.attShowBasic) {
+          filteredBasic.forEach(item => {
+            if ((item.date || '').startsWith(ym)) {
+              if (!byDateBasic[item.date]) byDateBasic[item.date] = [];
+              byDateBasic[item.date].push(item);
+            }
+          });
+        }
 
-        const monthFiltered = filtered.filter(x => (x.date || '').startsWith(ym));
-        const monthApplied = monthFiltered.filter(x => x.applyToNeis !== false);
-        const monthSkipped = monthFiltered.length - monthApplied.length;
+        const monthSt = filteredStudent.filter(x => (x.date || '').startsWith(ym));
+        const monthApplied = monthSt.filter(x => x.applyToNeis !== false);
+        const monthSkipped = monthSt.length - monthApplied.length;
         const monthPending = monthApplied.filter(x => !x.docSubmitted && x.docType !== '서류 불필요').length;
+        const monthDuty = filteredDuty.filter(x => (x.date || '').startsWith(ym));
+        const monthBasic = filteredBasic.filter(x => (x.date || '').startsWith(ym));
+        const monthConflict = monthBasic.filter(b => conflictMap[b.id]?.hasConflict);
 
         const cells = [];
         for (let i = 0; i < firstDow; i++) {
-          cells.push('<div class="min-h-[82px] sm:min-h-[108px] bg-slate-50/70 border-b border-r border-slate-200/80"></div>');
+          cells.push('<div class="min-h-[88px] sm:min-h-[116px] bg-slate-50/70 border-b border-r border-slate-200/80"></div>');
         }
 
         for (let d = 1; d <= lastDate; d++) {
@@ -820,7 +1009,11 @@
           const isToday = iso === todayStr;
           const isSun = dow === 0;
           const isSat = dow === 6;
-          const dayItems = byDate[iso] || [];
+          const dayDuties = byDateDuty[iso] || [];
+          const dayStudents = byDateStudent[iso] || [];
+          const dayBasics = byDateBasic[iso] || [];
+          const hasDayDuty = dayDuties.length > 0;
+          const hasDayConflict = dayBasics.some(b => conflictMap[b.id]?.hasConflict);
 
           const numCls = isToday
             ? 'inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#1E3A5F] text-white font-extrabold text-xs shadow-sm'
@@ -830,13 +1023,30 @@
             ? 'font-extrabold text-xs sm:text-[13px] text-blue-600'
             : 'font-extrabold text-xs sm:text-[13px] text-slate-700';
 
-          const cellBg = isToday
+          const cellBg = hasDayConflict
+            ? 'bg-red-50/55 hover:bg-red-50/90'
+            : isToday
             ? 'bg-[#EBF0F7]/55 hover:bg-[#EBF0F7]/90'
+            : hasDayDuty
+            ? 'bg-rose-50/55 hover:bg-rose-100/60'
             : (isSun || isSat)
             ? 'bg-slate-50/45 hover:bg-slate-100/70'
             : 'bg-white hover:bg-[#F8FAFC]';
 
-          const chipsHtml = dayItems.map(item => {
+          // 1) 교사 복무 칩
+          const dutyChipsHtml = dayDuties.map(item => {
+            const tm = item.dutyTime ? ' ' + item.dutyTime : '';
+            const memo = stripZeroWidth(item.reason || '');
+            return `
+              <button type="button" data-edit-att="${esc(item.id)}" onclick="event.stopPropagation()"
+                title="[내 복무] ${esc(item.type)}${esc(tm)}${memo ? ' · ' + esc(memo) : ''}"
+                class="w-full text-left px-1.5 py-0.5 rounded-md text-[10.5px] sm:text-[11px] font-extrabold border leading-tight truncate flex items-center justify-between gap-1 transition hover:brightness-95 bg-rose-100 text-rose-800 border-rose-300">
+                <span class="truncate">👩‍🏫 ${esc(item.type)}${tm ? `<span class="opacity-85 font-bold">${esc(tm)}</span>` : ''}</span>
+              </button>`;
+          }).join('');
+
+          // 2) 학생 출결 칩
+          const studentChipsHtml = dayStudents.map(item => {
             const isSkipped = item.applyToNeis === false;
             const needDoc = !isSkipped && !item.docSubmitted && item.docType !== '서류 불필요';
             const st = (state.data.students || []).find(s => s.id === item.studentId);
@@ -853,20 +1063,43 @@
               </button>`;
           }).join('');
 
+          // 3) 기초학력 지도 칩 (충돌 시 빨간 경고)
+          const basicChipsHtml = dayBasics.map(item => {
+            const st = (state.data.students || []).find(s => s.id === item.studentId);
+            const stName = st ? st.name : (item.studentName || '미지정');
+            const conf = conflictMap[item.id] || { hasConflict: false, severity: 'none', issues: [] };
+            const memo = stripZeroWidth(item.reason || '');
+            const confTip = conf.hasConflict ? ' ⚠️ 감사주의: ' + conf.issues.map(i => i.label).join(', ') : '';
+            const chipCls = conf.severity === 'high'
+              ? 'bg-red-100 text-red-900 border-red-400 ring-1 ring-red-500'
+              : conf.severity === 'warn'
+              ? 'bg-orange-100 text-orange-900 border-orange-400 ring-1 ring-orange-400'
+              : getBasicStudentChipCls(item.studentId, stName);
+            return `
+              <button type="button" data-edit-att="${esc(item.id)}" onclick="event.stopPropagation()"
+                title="[기초학력] ${esc(stName)} · ${esc(item.period)}${memo ? ' (' + esc(memo) + ')' : ''}${esc(confTip)}"
+                class="w-full text-left px-1.5 py-0.5 rounded-md text-[10.5px] sm:text-[11px] font-extrabold border leading-tight truncate flex items-center justify-between gap-1 transition hover:brightness-95 ${chipCls}">
+                <span class="truncate">${conf.hasConflict ? (conf.severity === 'high' ? '🚨' : '⚠️') : '📘'} ${esc(stName)}<span class="hidden sm:inline opacity-80 font-bold">·${esc(item.period)}</span></span>
+              </button>`;
+          }).join('');
+
           cells.push(`
-            <div data-cal-add="${iso}" class="group relative min-h-[82px] sm:min-h-[108px] p-1 sm:p-1.5 border-b border-r border-slate-200/80 cursor-pointer transition flex flex-col gap-1 ${cellBg}">
+            <div data-cal-add="${iso}" class="group relative min-h-[88px] sm:min-h-[116px] p-1 sm:p-1.5 border-b border-r border-slate-200/80 cursor-pointer transition flex flex-col gap-1 ${cellBg}">
               <div class="flex items-center justify-between">
-                <span class="${numCls}">${d}</span>
+                <div class="flex items-center gap-1">
+                  <span class="${numCls}">${d}</span>
+                  ${hasDayConflict ? '<span class="text-[10px] leading-none" title="기초학력 감사 충돌 주의">🚨</span>' : ''}
+                </div>
                 <span class="opacity-40 sm:opacity-0 group-hover:opacity-100 text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-[#EBF0F7] text-[#1E3A5F] transition">+</span>
               </div>
-              <div class="space-y-1 flex-1 min-w-0">${chipsHtml}</div>
+              <div class="space-y-1 flex-1 min-w-0">${dutyChipsHtml}${studentChipsHtml}${basicChipsHtml}</div>
             </div>`);
         }
 
         const totalCells = firstDow + lastDate;
         const trailing = (7 - (totalCells % 7)) % 7;
         for (let i = 0; i < trailing; i++) {
-          cells.push('<div class="min-h-[82px] sm:min-h-[108px] bg-slate-50/70 border-b border-r border-slate-200/80"></div>');
+          cells.push('<div class="min-h-[88px] sm:min-h-[116px] bg-slate-50/70 border-b border-r border-slate-200/80"></div>');
         }
 
         contentHtml = `
@@ -878,21 +1111,24 @@
                 <button type="button" id="btnCalNext" class="px-2.5 py-1 rounded-xl text-xs font-extrabold bg-white/15 hover:bg-white/25 transition">▶</button>
                 <button type="button" id="btnCalToday" class="ml-1 px-2.5 py-1 rounded-xl text-xs font-bold bg-amber-400 hover:bg-amber-300 text-[#1E3A5F] transition">오늘</button>
               </div>
-              <div class="flex flex-wrap items-center gap-2 text-xs">
-                <span class="px-2.5 py-0.5 rounded-lg bg-white/15 font-bold">반영 ${monthApplied.length}건${monthSkipped > 0 ? ` · 미반영 ${monthSkipped}건` : ''}</span>
-                ${monthPending > 0 ? `<span class="px-2.5 py-0.5 rounded-lg bg-red-500/90 text-white font-extrabold">🔴 미수합 ${monthPending}건</span>` : '<span class="px-2.5 py-0.5 rounded-lg bg-emerald-500/30 text-emerald-100 font-bold">서류 완료 ✓</span>'}
+              <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                <span class="px-2.5 py-0.5 rounded-lg bg-white/15 font-bold">출결 ${monthApplied.length}건${monthSkipped > 0 ? ` (미반영 ${monthSkipped})` : ''}</span>
+                ${monthDuty.length > 0 ? `<span class="px-2.5 py-0.5 rounded-lg bg-rose-500/85 text-white font-bold">👩‍🏫 복무 ${monthDuty.length}건</span>` : ''}
+                ${monthBasic.length > 0 ? `<span class="px-2.5 py-0.5 rounded-lg bg-indigo-500/85 text-white font-bold">📘 기초학력 ${monthBasic.length}건</span>` : ''}
+                ${monthConflict.length > 0 ? `<button type="button" id="btnCalJumpConflict" class="px-2.5 py-0.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-extrabold animate-pulse">🚨 감사충돌 ${monthConflict.length}건</button>` : ''}
+                ${monthPending > 0 ? `<span class="px-2.5 py-0.5 rounded-lg bg-red-500/90 text-white font-extrabold">🔴 미수합 ${monthPending}건</span>` : ''}
               </div>
             </div>
 
             <div class="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 font-semibold">
-              <span>💡 <strong>날짜 칸 클릭:</strong> 출결 바로 등록 · <strong>학생 칩 클릭:</strong> 수정 / 출결반영·미반영 전환</span>
+              <span>💡 <strong>날짜 클릭:</strong> 출결·내 복무·기초학력 바로 등록 · <strong>칩 클릭:</strong> 상세 수정</span>
               <div class="flex flex-wrap items-center gap-2">
+                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-rose-200 border border-rose-400"></span>내 복무</span>
+                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-indigo-200 border border-indigo-400"></span>기초학력</span>
                 <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-amber-200 border border-amber-400"></span>질병</span>
                 <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-emerald-200 border border-emerald-400"></span>출석인정</span>
-                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-red-200 border border-red-400"></span>미인정</span>
                 <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-sky-200 border border-sky-400"></span>지각·조퇴</span>
-                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-slate-100 border border-dashed border-slate-400"></span>미반영(기록만)</span>
-                <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-red-500"></span>미수합</span>
+                <span class="inline-flex items-center gap-1 text-red-600 font-extrabold">🚨 감사충돌</span>
               </div>
             </div>
 
@@ -909,9 +1145,8 @@
             <div class="grid grid-cols-7 border-l border-slate-200/80">${cells.join('')}</div>
           </div>`;
       } else if (state.attSubView === 'matrix') {
-        const termLabel = state.attTerm === '1' ? '1학기(3~7월)' : state.attTerm === '2' ? '2학기(8~2월)' : '전체 학기';
         const matrixRows = students.map(st => {
-          const stAll = filtered.filter(a => a.studentId === st.id);
+          const stAll = filteredStudent.filter(a => a.studentId === st.id);
           const stApplied = stAll.filter(a => a.applyToNeis !== false);
           const skipped = stAll.length - stApplied.length;
           const sick = stApplied.filter(a => a.type === '질병결석').length;
@@ -928,7 +1163,7 @@
             <div class="px-4 py-3 bg-[#EBF0F7]/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 class="text-sm font-extrabold text-[#1E3A5F]">📊 학기말 종이 서류 · 나이스 대조표 (${termLabel}${state.attMonth ? ' · ' + state.attMonth : ''})</h3>
-                <p class="text-[11px] text-slate-500"><strong>'출결 반영'</strong>으로 체크된 건만 공식 누계에 집계되며, '기록만(미반영)' 건은 별도 열에 표시됩니다.</p>
+                <p class="text-[11px] text-slate-500"><strong>'출결 반영'</strong>으로 체크된 학생 출결 건만 공식 누계에 집계됩니다. (교사 복무·기초학력은 자동 제외)</p>
               </div>
               <button type="button" id="btnExportAttCsv" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-[#1E3A5F] hover:bg-[#3B5998] text-white transition">📥 대조표 엑셀(CSV) 내보내기</button>
             </div>
@@ -966,8 +1201,214 @@
               </table>
             </div>
           </div>`;
+      } else if (state.attSubView === 'basic') {
+        const sortedBasicAsc = [...filteredBasic].sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.period || '').localeCompare(b.period || ''));
+        const sortedDutyAsc = [...filteredDuty].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+        const conflictsHere = sortedBasicAsc.filter(b => conflictMap[b.id]?.hasConflict);
+
+        // 학생별 기초학력 지도 일자 그룹화
+        const groupMap = {};
+        sortedBasicAsc.forEach(b => {
+          const key = b.studentId || ('name:' + (b.studentName || '미지정'));
+          if (!groupMap[key]) {
+            const stObj = (state.data.students || []).find(s => s.id === b.studentId);
+            groupMap[key] = {
+              key,
+              studentId: b.studentId,
+              num: stObj ? stObj.num : 999,
+              label: stObj ? `${stObj.num}번 ${stObj.name}` : (b.studentName || '미지정'),
+              name: stObj ? stObj.name : (b.studentName || '미지정'),
+              items: []
+            };
+          }
+          groupMap[key].items.push(b);
+        });
+        const studentGroups = Object.values(groupMap).sort((a, b) => a.num - b.num || a.name.localeCompare(b.name));
+
+        contentHtml = `
+          <div class="space-y-4">
+            <!-- 1. 감사 충돌 자동 점검 배너 -->
+            <div class="rounded-2xl border p-4 shadow-sm ${conflictsHere.length > 0 ? 'bg-red-50 border-red-300' : 'bg-emerald-50 border-emerald-200'}">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="space-y-0.5">
+                  <h3 class="text-sm sm:text-base font-extrabold ${conflictsHere.length > 0 ? 'text-red-800' : 'text-emerald-800'}">
+                    ${conflictsHere.length > 0
+                      ? `🚨 감사 지적 주의! 출결·복무와 겹치는 기초학력 기록 ${conflictsHere.length}건 발견`
+                      : `✅ 기초학력 감사 점검 이상 없음 (${termLabel}${state.attMonth ? ' · ' + state.attMonth : ''})`}
+                  </h3>
+                  <p class="text-xs ${conflictsHere.length > 0 ? 'text-red-700' : 'text-emerald-700'}">
+                    ${conflictsHere.length > 0
+                      ? '학생이 결석·조퇴했거나 담임교사 복무(출장·조퇴·휴가 등)가 있는 날에 기초학력 지도 기록이 있습니다. 아래 항목을 클릭해 날짜·교시를 확인하세요.'
+                      : `기초학력 지도 ${sortedBasicAsc.length}건과 학생 출결·교사 복무(${sortedDutyAsc.length}건)를 자동 대조한 결과 겹치는 날짜가 없습니다.`}
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button type="button" id="btnAddDutyBasicView" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-rose-600 hover:bg-rose-700 text-white transition">+ 내 복무 기록</button>
+                  <button type="button" id="btnAddBasicBasicView" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white transition">+ 기초학력 기록</button>
+                </div>
+              </div>
+              ${conflictsHere.length > 0 ? `
+                <div class="mt-3 space-y-1.5">
+                  ${conflictsHere.map(b => {
+                    const conf = conflictMap[b.id];
+                    return `
+                      <div data-edit-att="${esc(b.id)}" class="bg-white rounded-xl border ${conf.severity === 'high' ? 'border-red-300' : 'border-orange-300'} px-3 py-2 flex flex-wrap items-center justify-between gap-2 cursor-pointer hover:bg-red-50/40 transition">
+                        <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span class="px-2 py-0.5 rounded-lg font-extrabold ${conf.severity === 'high' ? 'bg-red-600 text-white' : 'bg-orange-500 text-white'}">${conf.severity === 'high' ? '🚨 불가·위험' : '⚠️ 시간확인'}</span>
+                          <span class="font-extrabold text-slate-800">${formatKoreanDate(b.date)}</span>
+                          <span class="font-extrabold text-indigo-700">${esc(getStudentLabel(b.studentId, b.studentName))}</span>
+                          <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold">${esc(b.period)}</span>
+                          <span class="text-red-700 font-bold">→ ${esc(conf.issues.map(i => i.detail).join(' / '))}</span>
+                        </div>
+                        <span class="text-[11px] font-extrabold text-[#1E3A5F] underline">수정하기</span>
+                      </div>`;
+                  }).join('')}
+                </div>` : ''}
+            </div>
+
+            <!-- 2. 학생별 기초학력 지도 일자 정리 (공문서·운영일지 복사용) -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="px-4 py-3 bg-[#EBF0F7]/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 class="text-sm font-extrabold text-[#1E3A5F]">📘 학생별 기초학력 지도 일자 정리 (${termLabel}${state.attMonth ? ' · ' + state.attMonth : ''})</h3>
+                  <p class="text-[11px] text-slate-500">공문서·운영일지 작성 시 학생별 일자를 바로 복사하거나 엑셀(CSV)로 내보낼 수 있습니다.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button type="button" id="btnCopyAllBasic" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-white hover:bg-slate-50 text-[#1E3A5F] border border-slate-300 transition">📋 전체 일자 복사</button>
+                  <button type="button" id="btnExportBasicCsv" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-[#1E3A5F] hover:bg-[#3B5998] text-white transition">📥 기초학력·복무 CSV</button>
+                </div>
+              </div>
+              <div class="p-4 space-y-3">
+                ${studentGroups.length === 0
+                  ? '<div class="py-8 text-center text-xs text-slate-400">기록된 기초학력 지도 내역이 없습니다. 상단 [+ 기초학력 기록] 버튼이나 달력 날짜 클릭으로 추가해 보세요.</div>'
+                  : studentGroups.map(g => {
+                      const gConf = g.items.filter(x => conflictMap[x.id]?.hasConflict).length;
+                      return `
+                        <div class="rounded-xl border ${gConf > 0 ? 'border-red-300 bg-red-50/20' : 'border-slate-200 bg-slate-50/50'} p-3.5 space-y-2.5">
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex flex-wrap items-center gap-2">
+                              <span class="text-sm font-extrabold text-[#1E3A5F]">${esc(g.label)}</span>
+                              <span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-indigo-100 text-indigo-800">총 ${g.items.length}회</span>
+                              ${gConf > 0
+                                ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-red-100 text-red-700 border border-red-300">🚨 충돌 ${gConf}건</span>`
+                                : '<span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-700">감사 정상 ✓</span>'}
+                            </div>
+                            <button type="button" data-copy-basic-st="${esc(g.key)}" class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-white hover:bg-[#EBF0F7] text-[#1E3A5F] border border-slate-300 transition">📋 ${esc(g.name)} 일자 복사</button>
+                          </div>
+                          <div class="flex flex-wrap gap-1.5">
+                            ${g.items.map(b => {
+                              const conf = conflictMap[b.id] || { hasConflict: false, severity: 'none', issues: [] };
+                              const dObj = b.date ? `${Number(b.date.slice(5, 7))}.${Number(b.date.slice(8, 10))}.(${WEEKDAYS[getDow(b.date)]})` : '-';
+                              const chipCls = conf.severity === 'high'
+                                ? 'bg-red-100 text-red-800 border-red-400'
+                                : conf.severity === 'warn'
+                                ? 'bg-orange-100 text-orange-800 border-orange-400'
+                                : 'bg-white text-slate-700 border-slate-300 hover:border-indigo-400';
+                              return `
+                                <button type="button" data-edit-att="${esc(b.id)}"
+                                  title="${esc(formatKoreanDate(b.date))} ${esc(b.period)}${b.reason ? ' · ' + esc(stripZeroWidth(b.reason)) : ''}${conf.hasConflict ? ' [' + esc(conf.issues.map(i => i.label).join(', ')) + ']' : ''}"
+                                  class="px-2.5 py-1 rounded-lg text-xs font-bold border transition ${chipCls}">
+                                  ${conf.hasConflict ? (conf.severity === 'high' ? '🚨 ' : '⚠️ ') : ''}${dObj} <span class="text-indigo-700 font-extrabold">${esc(b.period)}</span>
+                                </button>`;
+                            }).join('')}
+                          </div>
+                        </div>`;
+                    }).join('')}
+              </div>
+            </div>
+
+            <!-- 3. 내 복무 기록 & 기초학력 상세 표 (2열/스택) -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+              <!-- 내 복무 기록 -->
+              <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="px-4 py-3 bg-rose-50 border-b border-rose-200 flex items-center justify-between gap-2">
+                  <h3 class="text-sm font-extrabold text-rose-900">👩‍🏫 내 복무 기록 (${sortedDutyAsc.length}건)</h3>
+                  <button type="button" id="btnCopyDuties" class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 transition">📋 복무 복사</button>
+                </div>
+                <div class="divide-y divide-slate-100 max-h-[420px] overflow-y-auto custom-scroll">
+                  ${sortedDutyAsc.length === 0
+                    ? '<div class="py-8 text-center text-xs text-slate-400">기록된 내 복무(출장·조퇴·휴가 등)가 없습니다.</div>'
+                    : sortedDutyAsc.map(d => {
+                        const overlapBasics = basicAll.filter(b => b.date === d.date);
+                        return `
+                          <div data-edit-att="${esc(d.id)}" class="px-4 py-2.5 hover:bg-rose-50/40 cursor-pointer flex items-center justify-between gap-2">
+                            <div class="min-w-0">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="text-xs font-extrabold text-slate-700">${formatKoreanDate(d.date)}</span>
+                                <span class="px-2 py-0.5 rounded-lg text-[11px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300">${esc(d.type)}</span>
+                                ${d.dutyTime ? `<span class="text-[11px] font-bold text-rose-700">${esc(d.dutyTime)}</span>` : ''}
+                              </div>
+                              ${d.reason ? `<div class="text-xs text-slate-600 mt-0.5 truncate">${formatRichText(d.reason)}</div>` : ''}
+                            </div>
+                            ${overlapBasics.length > 0 ? `<span class="shrink-0 px-2 py-0.5 rounded-lg text-[10.5px] font-extrabold bg-red-100 text-red-700 border border-red-300">🚨 기초 ${overlapBasics.length}건 겹침</span>` : ''}
+                          </div>`;
+                      }).join('')}
+                </div>
+              </div>
+
+              <!-- 기초학력 지도 전체 일지 -->
+              <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="px-4 py-3 bg-indigo-50 border-b border-indigo-200 flex items-center justify-between gap-2">
+                  <h3 class="text-sm font-extrabold text-indigo-900">📘 기초학력 지도 일지 (${sortedBasicAsc.length}건)</h3>
+                  <span class="text-[11px] font-bold text-indigo-700">클릭 시 수정</span>
+                </div>
+                <div class="divide-y divide-slate-100 max-h-[420px] overflow-y-auto custom-scroll">
+                  ${sortedBasicAsc.length === 0
+                    ? '<div class="py-8 text-center text-xs text-slate-400">기록된 기초학력 지도 일지가 없습니다.</div>'
+                    : [...sortedBasicAsc].reverse().map(b => {
+                        const conf = conflictMap[b.id] || { hasConflict: false, severity: 'none', issues: [] };
+                        return `
+                          <div data-edit-att="${esc(b.id)}" class="px-4 py-2.5 hover:bg-indigo-50/40 cursor-pointer flex items-start justify-between gap-2 ${conf.hasConflict ? 'bg-red-50/35' : ''}">
+                            <div class="min-w-0">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="text-xs font-extrabold text-slate-700">${formatKoreanDate(b.date)}</span>
+                                <span class="text-xs font-extrabold text-[#1E3A5F]">${esc(getStudentLabel(b.studentId, b.studentName))}</span>
+                                <span class="px-2 py-0.5 rounded-lg text-[11px] font-extrabold border ${getBasicStudentChipCls(b.studentId, b.studentName)}">${esc(b.period)}</span>
+                              </div>
+                              ${b.reason ? `<div class="text-xs text-slate-600 mt-0.5">${formatRichText(b.reason)}</div>` : ''}
+                              ${conf.hasConflict ? `<div class="text-[11px] font-extrabold text-red-600 mt-0.5">${conf.severity === 'high' ? '🚨' : '⚠️'} ${esc(conf.issues.map(i => i.detail).join(' / '))}</div>` : ''}
+                            </div>
+                            <span class="shrink-0 text-[11px] font-extrabold ${conf.hasConflict ? 'text-red-600' : 'text-emerald-600'}">${conf.hasConflict ? (conf.severity === 'high' ? '🚨 충돌' : '⚠️ 확인') : '✓ 정상'}</span>
+                          </div>`;
+                      }).join('')}
+                </div>
+              </div>
+            </div>
+          </div>`;
       } else {
-        const tableRows = filtered.map(item => {
+        const tableRows = filteredCombined.map(item => {
+          if (item.recordKind === 'duty') {
+            return `
+              <tr data-edit-att="${esc(item.id)}" class="hover:bg-rose-50/60 cursor-pointer transition bg-rose-50/30">
+                <td class="py-2.5 px-3 font-bold text-slate-700 whitespace-nowrap">${formatKoreanDate(item.date)}</td>
+                <td class="py-2.5 px-3 font-extrabold text-rose-800 whitespace-nowrap">👩‍🏫 내 복무</td>
+                <td class="py-2.5 px-2 text-center whitespace-nowrap"><span class="px-2 py-0.5 rounded-lg text-[11px] font-extrabold border bg-rose-100 text-rose-800 border-rose-300">${esc(item.type)}${item.dutyTime ? ' · ' + esc(item.dutyTime) : ''}</span></td>
+                <td class="py-2.5 px-3 text-slate-700 leading-snug">
+                  <div>${formatRichText(item.reason) || '<span class="text-slate-400">-</span>'}</div>
+                  ${(item.photos?.length || item.videoUrl) ? `<div class="flex flex-wrap gap-1 mt-1">${renderMediaBadgesHtml(item.photos, item.videoUrl)}</div>` : ''}
+                </td>
+                <td class="py-2.5 px-2 text-center whitespace-nowrap"><span class="px-2 py-0.5 rounded-lg text-[11px] font-bold bg-rose-100 text-rose-700">교사 복무</span></td>
+                <td class="py-2.5 px-2 text-center text-xs font-semibold text-slate-400 whitespace-nowrap">${esc(item.dutyTime || '종일')}</td>
+                <td class="py-2.5 px-2 text-center whitespace-nowrap"><span class="text-[11px] font-bold text-slate-400">-</span></td>
+              </tr>`;
+          }
+          if (item.recordKind === 'basic') {
+            const conf = conflictMap[item.id] || { hasConflict: false, severity: 'none', issues: [] };
+            return `
+              <tr data-edit-att="${esc(item.id)}" class="hover:bg-indigo-50/60 cursor-pointer transition ${conf.hasConflict ? 'bg-red-50/45' : 'bg-indigo-50/20'}">
+                <td class="py-2.5 px-3 font-bold text-slate-700 whitespace-nowrap">${formatKoreanDate(item.date)}</td>
+                <td class="py-2.5 px-3 font-extrabold text-indigo-800 whitespace-nowrap">${esc(getStudentLabel(item.studentId, item.studentName))}</td>
+                <td class="py-2.5 px-2 text-center whitespace-nowrap"><span class="px-2 py-0.5 rounded-lg text-[11px] font-extrabold border ${getBasicStudentChipCls(item.studentId, item.studentName)}">📘 기초학력 · ${esc(item.period)}</span></td>
+                <td class="py-2.5 px-3 text-slate-700 leading-snug">
+                  <div>${formatRichText(item.reason) || '<span class="text-slate-400">-</span>'}</div>
+                  ${conf.hasConflict ? `<div class="text-[11px] font-extrabold text-red-600 mt-0.5">${conf.severity === 'high' ? '🚨' : '⚠️'} 감사 주의: ${esc(conf.issues.map(i => i.detail).join(' / '))}</div>` : ''}
+                  ${(item.photos?.length || item.videoUrl) ? `<div class="flex flex-wrap gap-1 mt-1">${renderMediaBadgesHtml(item.photos, item.videoUrl)}</div>` : ''}
+                </td>
+                <td class="py-2.5 px-2 text-center whitespace-nowrap"><span class="px-2 py-0.5 rounded-lg text-[11px] font-extrabold bg-indigo-100 text-indigo-800">기초학력</span></td>
+                <td class="py-2.5 px-2 text-center text-xs font-extrabold text-indigo-700 whitespace-nowrap">${esc(item.period)}</td>
+                <td class="py-2.5 px-2 text-center whitespace-nowrap">${conf.hasConflict ? `<span class="px-2 py-0.5 rounded-lg text-[11px] font-extrabold bg-red-100 text-red-700 border border-red-300">${conf.severity === 'high' ? '🚨 충돌' : '⚠️ 확인'}</span>` : '<span class="px-2 py-0.5 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700">✓ 정상</span>'}</td>
+              </tr>`;
+          }
           const isSkipped = item.applyToNeis === false;
           const noDocNeed = item.docType === '서류 불필요';
           const applyBtn = `<button type="button" data-toggle-apply="${esc(item.id)}" data-cur="${isSkipped ? '0' : '1'}"
@@ -995,7 +1436,35 @@
             </tr>`;
         }).join('');
 
-        const mobileCards = filtered.map(item => {
+        const mobileCards = filteredCombined.map(item => {
+          if (item.recordKind === 'duty') {
+            return `
+              <article data-edit-att="${esc(item.id)}" class="bg-rose-50/60 rounded-2xl border border-rose-300 p-3.5 shadow-sm space-y-1.5 cursor-pointer">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-extrabold text-slate-500">${formatKoreanDate(item.date)}</span>
+                    <span class="text-sm font-extrabold text-rose-900">👩‍🏫 내 복무</span>
+                  </div>
+                  <span class="px-2 py-0.5 rounded-lg text-[11px] font-extrabold border bg-rose-100 text-rose-800 border-rose-300">${esc(item.type)}${item.dutyTime ? ' ' + esc(item.dutyTime) : ''}</span>
+                </div>
+                ${item.reason ? `<div class="text-xs text-slate-700">${formatRichText(item.reason)}</div>` : ''}
+              </article>`;
+          }
+          if (item.recordKind === 'basic') {
+            const conf = conflictMap[item.id] || { hasConflict: false, severity: 'none', issues: [] };
+            return `
+              <article data-edit-att="${esc(item.id)}" class="bg-white rounded-2xl border ${conf.hasConflict ? 'border-red-400 ring-1 ring-red-200 bg-red-50/30' : 'border-indigo-200'} p-3.5 shadow-sm space-y-1.5 cursor-pointer">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-extrabold text-slate-500">${formatKoreanDate(item.date)}</span>
+                    <span class="text-sm font-extrabold text-indigo-800">📘 ${esc(getStudentLabel(item.studentId, item.studentName))}</span>
+                  </div>
+                  <span class="px-2 py-0.5 rounded-lg text-[11px] font-extrabold border ${getBasicStudentChipCls(item.studentId, item.studentName)}">${esc(item.period)}</span>
+                </div>
+                ${item.reason ? `<div class="text-xs text-slate-700">${formatRichText(item.reason)}</div>` : ''}
+                ${conf.hasConflict ? `<div class="text-xs font-extrabold text-red-700 bg-red-100/70 rounded-lg px-2.5 py-1.5">${conf.severity === 'high' ? '🚨' : '⚠️'} 감사 주의: ${esc(conf.issues.map(i => i.detail).join(' / '))}</div>` : ''}
+              </article>`;
+          }
           const isSkipped = item.applyToNeis === false;
           const noDocNeed = item.docType === '서류 불필요';
           return `
@@ -1021,8 +1490,8 @@
             </article>`;
         }).join('');
 
-        contentHtml = filtered.length === 0
-          ? `<div class="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2"><div class="text-sm font-extrabold text-slate-600">조건에 해당하는 출결 기록이 없습니다.</div><p class="text-xs text-slate-400">달력에서 날짜를 클릭하거나 상단 [+ 출결 기록] 버튼으로 등록해 보세요.</p></div>`
+        contentHtml = filteredCombined.length === 0
+          ? `<div class="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2"><div class="text-sm font-extrabold text-slate-600">조건에 해당하는 출결·복무·기초학력 기록이 없습니다.</div><p class="text-xs text-slate-400">달력에서 날짜를 클릭하거나 상단 추가 버튼으로 기록해 보세요.</p></div>`
           : `
             <div class="hidden lg:block bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               <div class="overflow-x-auto custom-scroll">
@@ -1030,12 +1499,12 @@
                   <thead>
                     <tr class="bg-[#1E3A5F] text-white text-xs font-extrabold">
                       <th class="py-2.5 px-3 w-32">날짜</th>
-                      <th class="py-2.5 px-3 w-28">학생</th>
-                      <th class="py-2.5 px-2 text-center w-32">출결 구분</th>
-                      <th class="py-2.5 px-3">사유 · 증빙 첨부</th>
-                      <th class="py-2.5 px-2 text-center w-24">출결 반영</th>
-                      <th class="py-2.5 px-2 text-center w-32">제출 서류</th>
-                      <th class="py-2.5 px-2 text-center w-24">수합 체크</th>
+                      <th class="py-2.5 px-3 w-28">대상</th>
+                      <th class="py-2.5 px-2 text-center w-36">구분 · 교시</th>
+                      <th class="py-2.5 px-3">사유 · 내용 · 감사점검</th>
+                      <th class="py-2.5 px-2 text-center w-24">유형/반영</th>
+                      <th class="py-2.5 px-2 text-center w-28">서류/교시</th>
+                      <th class="py-2.5 px-2 text-center w-24">상태</th>
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-slate-100 text-[13px]">${tableRows}</tbody>
@@ -1049,8 +1518,9 @@
         <!-- 상단 요약 카드 -->
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
-            <div class="text-[11px] font-bold text-slate-400">출결 반영 / 미반영</div>
-            <div class="text-2xl font-extrabold text-[#1E3A5F] mt-1">${appliedAll.length}<span class="text-xs font-bold text-slate-400 ml-1">건</span>${skippedAll.length > 0 ? `<span class="text-xs font-bold text-slate-400 ml-1.5">(미반영 ${skippedAll.length})</span>` : ''}</div>
+            <div class="text-[11px] font-bold text-slate-400">학생 출결 / 내 복무 / 기초학력</div>
+            <div class="text-2xl font-extrabold text-[#1E3A5F] mt-1">${appliedAll.length}<span class="text-xs font-bold text-slate-400 ml-1">건</span>${skippedAll.length > 0 ? `<span class="text-[11px] font-bold text-slate-400 ml-1">(미반영 ${skippedAll.length})</span>` : ''}</div>
+            <div class="text-[11px] font-bold text-slate-500 mt-0.5">👩‍🏫 복무 ${dutyAll.length}건 · 📘 기초학력 ${basicAll.length}건</div>
           </div>
           <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm flex flex-col justify-between">
             <div class="text-[11px] font-bold text-slate-400">학기 빠른 선택</div>
@@ -1060,50 +1530,81 @@
               <button type="button" data-attterm="2" class="flex-1 py-1 rounded-lg text-[11px] font-extrabold transition ${state.attTerm === '2' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">2학기</button>
             </div>
           </div>
-          <div class="${pendingDocAll > 0 ? 'bg-[#FFF5F5] border-red-300' : 'bg-emerald-50 border-emerald-200'} rounded-2xl border p-3.5 shadow-sm cursor-pointer" id="cardPendingDoc">
-            <div class="text-[11px] font-extrabold ${pendingDocAll > 0 ? 'text-red-700' : 'text-emerald-700'}">반영 건 서류 미수합</div>
-            <div class="text-2xl font-extrabold ${pendingDocAll > 0 ? 'text-red-600' : 'text-emerald-700'} mt-1">${pendingDocAll}<span class="text-xs font-bold ml-1">건</span></div>
+          <div class="${(pendingDocAll > 0 || conflictBasicAll.length > 0) ? 'bg-[#FFF5F5] border-red-300' : 'bg-emerald-50 border-emerald-200'} rounded-2xl border p-3.5 shadow-sm flex flex-col justify-between">
+            <div class="flex items-center justify-between gap-1">
+              <button type="button" id="cardPendingDoc" class="text-left">
+                <div class="text-[11px] font-extrabold ${pendingDocAll > 0 ? 'text-red-700' : 'text-emerald-700'}">서류 미수합</div>
+                <div class="text-xl font-extrabold ${pendingDocAll > 0 ? 'text-red-600' : 'text-emerald-700'}">${pendingDocAll}<span class="text-xs font-bold ml-0.5">건</span></div>
+              </button>
+              <button type="button" id="cardBasicAudit" class="text-right px-2.5 py-1 rounded-xl border transition ${conflictBasicAll.length > 0 ? 'bg-red-600 text-white border-red-700 hover:bg-red-700' : 'bg-white/80 text-emerald-700 border-emerald-300 hover:bg-emerald-100'}">
+                <div class="text-[10px] font-extrabold">기초학력 감사</div>
+                <div class="text-xs font-extrabold">${conflictBasicAll.length > 0 ? `🚨 충돌 ${conflictBasicAll.length}건` : '✅ 이상없음'}</div>
+              </button>
+            </div>
           </div>
           <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm flex flex-col justify-between">
             <div class="text-[11px] font-bold text-slate-400">보기 모드</div>
-            <div class="inline-flex rounded-xl bg-slate-100 p-1 mt-1 gap-0.5">
-              <button type="button" data-attview="calendar" class="flex-1 py-1 rounded-lg text-[11px] sm:text-xs font-extrabold transition ${state.attSubView === 'calendar' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">📅 달력</button>
-              <button type="button" data-attview="list" class="flex-1 py-1 rounded-lg text-[11px] sm:text-xs font-extrabold transition ${state.attSubView === 'list' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">📋 목록</button>
-              <button type="button" data-attview="matrix" class="flex-1 py-1 rounded-lg text-[11px] sm:text-xs font-extrabold transition ${state.attSubView === 'matrix' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">📊 대조표</button>
+            <div class="grid grid-cols-4 rounded-xl bg-slate-100 p-1 mt-1 gap-0.5">
+              <button type="button" data-attview="calendar" class="py-1 rounded-lg text-[10.5px] sm:text-[11px] font-extrabold transition ${state.attSubView === 'calendar' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">📅 달력</button>
+              <button type="button" data-attview="list" class="py-1 rounded-lg text-[10.5px] sm:text-[11px] font-extrabold transition ${state.attSubView === 'list' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">📋 목록</button>
+              <button type="button" data-attview="matrix" class="py-1 rounded-lg text-[10.5px] sm:text-[11px] font-extrabold transition ${state.attSubView === 'matrix' ? 'bg-[#1E3A5F] text-white' : 'text-slate-600'}">📊 대조표</button>
+              <button type="button" data-attview="basic" class="py-1 rounded-lg text-[10.5px] sm:text-[11px] font-extrabold transition ${state.attSubView === 'basic' ? 'bg-indigo-700 text-white' : (conflictBasicAll.length > 0 ? 'text-red-600' : 'text-slate-600')}">📘 기초·복무</button>
             </div>
           </div>
         </div>
 
-        <!-- 필터 바 -->
-        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-3.5 flex flex-wrap items-center justify-between gap-2.5">
-          <div class="flex flex-wrap items-center gap-2">
-            ${state.attSubView !== 'calendar' ? `
-              <select id="attMonthSel" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-700">
-                <option value="">전체 월</option>
-                ${months.map(m => `<option value="${m}" ${state.attMonth === m ? 'selected' : ''}>${m.slice(0, 4)}년 ${Number(m.slice(5))}월</option>`).join('')}
-              </select>` : ''}
-            <select id="attStudentSel" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-700">
-              <option value="">전체 학생</option>
-              ${students.map(s => `<option value="${esc(s.id)}" ${state.attStudentId === s.id ? 'selected' : ''}>${s.num}번 ${esc(s.name)}</option>`).join('')}
-            </select>
-            <select id="attTypeSel" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-700">
-              <option value="">전체 구분</option>
-              ${ATT_TYPES.map(t => `<option value="${t}" ${state.attType === t ? 'selected' : ''}>${t}</option>`).join('')}
-            </select>
-            <select id="attApplySel" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-700">
-              <option value="all" ${state.attApplyFilter === 'all' ? 'selected' : ''}>반영+미반영</option>
-              <option value="applied" ${state.attApplyFilter === 'applied' ? 'selected' : ''}>✅ 출결반영만</option>
-              <option value="skipped" ${state.attApplyFilter === 'skipped' ? 'selected' : ''}>📝 미반영만</option>
-            </select>
-            <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-red-200 bg-[#FFF5F5] cursor-pointer select-none">
-              <input type="checkbox" id="attPendingChk" ${state.attOnlyPendingDoc ? 'checked' : ''} class="w-3.5 h-3.5 rounded text-red-600" />
-              <span class="text-xs font-extrabold text-red-700">미수합 서류만</span>
-            </label>
+        <!-- 필터 & 빠른 등록 바 -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-3.5 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${(state.attSubView === 'calendar' || state.attSubView === 'list') ? `
+                <label class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-xs font-extrabold cursor-pointer select-none ${state.attShowStudent ? 'bg-[#EBF0F7] text-[#1E3A5F] border-[#3B5998]/40' : 'bg-slate-50 text-slate-400 border-slate-200'}">
+                  <input type="checkbox" id="chkShowStudent" ${state.attShowStudent ? 'checked' : ''} class="w-3.5 h-3.5 rounded" />📅 학생 출결
+                </label>
+                <label class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-xs font-extrabold cursor-pointer select-none ${state.attShowDuty ? 'bg-rose-50 text-rose-800 border-rose-300' : 'bg-slate-50 text-slate-400 border-slate-200'}">
+                  <input type="checkbox" id="chkShowDuty" ${state.attShowDuty ? 'checked' : ''} class="w-3.5 h-3.5 rounded" />👩‍🏫 내 복무
+                </label>
+                <label class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-xs font-extrabold cursor-pointer select-none ${state.attShowBasic ? 'bg-indigo-50 text-indigo-800 border-indigo-300' : 'bg-slate-50 text-slate-400 border-slate-200'}">
+                  <input type="checkbox" id="chkShowBasic" ${state.attShowBasic ? 'checked' : ''} class="w-3.5 h-3.5 rounded" />📘 기초학력
+                </label>` : ''}
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" id="btnAddAttInline" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-[#1E3A5F] hover:bg-[#3B5998] text-white transition">+ 출결 추가</button>
+              <button type="button" id="btnAddDutyInline" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-rose-600 hover:bg-rose-700 text-white transition">+ 내 복무</button>
+              <button type="button" id="btnAddBasicInline" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white transition">+ 기초학력</button>
+            </div>
           </div>
-          <div class="flex items-center gap-2 w-full sm:w-auto">
-            <input type="text" id="attSearchIn" value="${esc(state.attSearch)}" placeholder="학생·사유 검색"
-              class="flex-1 sm:w-44 px-3 py-1.5 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-xs sm:text-sm" />
-            <button type="button" id="btnAddAttInline" class="shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-[#1E3A5F] hover:bg-[#3B5998] text-white transition">+ 출결 추가</button>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <div class="flex flex-wrap items-center gap-2">
+              ${state.attSubView !== 'calendar' ? `
+                <select id="attMonthSel" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-700">
+                  <option value="">전체 월</option>
+                  ${months.map(m => `<option value="${m}" ${state.attMonth === m ? 'selected' : ''}>${m.slice(0, 4)}년 ${Number(m.slice(5))}월</option>`).join('')}
+                </select>` : ''}
+              <select id="attStudentSel" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-700">
+                <option value="">전체 학생</option>
+                ${students.map(s => `<option value="${esc(s.id)}" ${state.attStudentId === s.id ? 'selected' : ''}>${s.num}번 ${esc(s.name)}</option>`).join('')}
+              </select>
+              ${state.attSubView !== 'basic' ? `
+                <select id="attTypeSel" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-700">
+                  <option value="">전체 출결구분</option>
+                  ${ATT_TYPES.map(t => `<option value="${t}" ${state.attType === t ? 'selected' : ''}>${t}</option>`).join('')}
+                </select>
+                <select id="attApplySel" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-700">
+                  <option value="all" ${state.attApplyFilter === 'all' ? 'selected' : ''}>반영+미반영</option>
+                  <option value="applied" ${state.attApplyFilter === 'applied' ? 'selected' : ''}>✅ 출결반영만</option>
+                  <option value="skipped" ${state.attApplyFilter === 'skipped' ? 'selected' : ''}>📝 미반영만</option>
+                </select>
+                <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-red-200 bg-[#FFF5F5] cursor-pointer select-none">
+                  <input type="checkbox" id="attPendingChk" ${state.attOnlyPendingDoc ? 'checked' : ''} class="w-3.5 h-3.5 rounded text-red-600" />
+                  <span class="text-xs font-extrabold text-red-700">미수합 서류만</span>
+                </label>` : ''}
+            </div>
+            <div class="flex items-center gap-2 w-full sm:w-auto">
+              <input type="text" id="attSearchIn" value="${esc(state.attSearch)}" placeholder="학생·복무·교시·사유 검색"
+                class="flex-1 sm:w-52 px-3 py-1.5 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-xs sm:text-sm" />
+            </div>
           </div>
         </div>
 
@@ -1112,15 +1613,76 @@
 
       el.querySelectorAll('[data-attview]').forEach(b => b.addEventListener('click', () => { state.attSubView = b.dataset.attview; renderAttendanceTab(); }));
       el.querySelectorAll('[data-attterm]').forEach(b => b.addEventListener('click', () => { state.attTerm = b.dataset.attterm; renderAttendanceTab(); }));
-      el.querySelector('#cardPendingDoc').addEventListener('click', () => { state.attOnlyPendingDoc = !state.attOnlyPendingDoc; renderAttendanceTab(); });
+      el.querySelector('#cardPendingDoc').addEventListener('click', () => { state.attOnlyPendingDoc = !state.attOnlyPendingDoc; if (state.attSubView === 'basic') state.attSubView = 'list'; renderAttendanceTab(); });
+      el.querySelector('#cardBasicAudit').addEventListener('click', () => { state.attSubView = 'basic'; renderAttendanceTab(); });
+      el.querySelector('#chkShowStudent')?.addEventListener('change', e => { state.attShowStudent = e.target.checked; renderAttendanceTab(); });
+      el.querySelector('#chkShowDuty')?.addEventListener('change', e => { state.attShowDuty = e.target.checked; renderAttendanceTab(); });
+      el.querySelector('#chkShowBasic')?.addEventListener('change', e => { state.attShowBasic = e.target.checked; renderAttendanceTab(); });
       el.querySelector('#attMonthSel')?.addEventListener('change', e => { state.attMonth = e.target.value; renderAttendanceTab(); });
       el.querySelector('#attStudentSel').addEventListener('change', e => { state.attStudentId = e.target.value; renderAttendanceTab(); });
-      el.querySelector('#attTypeSel').addEventListener('change', e => { state.attType = e.target.value; renderAttendanceTab(); });
-      el.querySelector('#attApplySel').addEventListener('change', e => { state.attApplyFilter = e.target.value; renderAttendanceTab(); });
-      el.querySelector('#attPendingChk').addEventListener('change', e => { state.attOnlyPendingDoc = e.target.checked; renderAttendanceTab(); });
+      el.querySelector('#attTypeSel')?.addEventListener('change', e => { state.attType = e.target.value; renderAttendanceTab(); });
+      el.querySelector('#attApplySel')?.addEventListener('change', e => { state.attApplyFilter = e.target.value; renderAttendanceTab(); });
+      el.querySelector('#attPendingChk')?.addEventListener('change', e => { state.attOnlyPendingDoc = e.target.checked; renderAttendanceTab(); });
       el.querySelector('#attSearchIn').addEventListener('input', e => { state.attSearch = e.target.value; renderAttendanceTab(); });
-      el.querySelector('#btnAddAttInline').addEventListener('click', () => openAttendanceModal(null));
-      el.querySelector('#btnExportAttCsv')?.addEventListener('click', () => exportAttendanceCsv(filtered));
+      el.querySelector('#btnAddAttInline').addEventListener('click', () => openAttendanceModal({ recordKind: 'student' }));
+      el.querySelector('#btnAddDutyInline').addEventListener('click', () => openAttendanceModal({ recordKind: 'duty' }));
+      el.querySelector('#btnAddBasicInline').addEventListener('click', () => openAttendanceModal({ recordKind: 'basic' }));
+      el.querySelector('#btnAddDutyBasicView')?.addEventListener('click', () => openAttendanceModal({ recordKind: 'duty' }));
+      el.querySelector('#btnAddBasicBasicView')?.addEventListener('click', () => openAttendanceModal({ recordKind: 'basic' }));
+      el.querySelector('#btnExportAttCsv')?.addEventListener('click', () => exportAttendanceCsv(filteredStudent));
+      el.querySelector('#btnExportBasicCsv')?.addEventListener('click', () => exportBasicAndDutyCsv(filteredBasic, filteredDuty, all));
+      el.querySelector('#btnCalJumpConflict')?.addEventListener('click', () => { state.attSubView = 'basic'; renderAttendanceTab(); });
+
+      // 기초학력 일자 복사 / 복무 내역 복사
+      el.querySelectorAll('[data-copy-basic-st]').forEach(btn => btn.addEventListener('click', () => {
+        const key = btn.dataset.copyBasicSt;
+        const items = [...filteredBasic]
+          .filter(b => (b.studentId || ('name:' + (b.studentName || '미지정'))) === key)
+          .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.period || '').localeCompare(b.period || ''));
+        if (!items.length) return;
+        const label = getStudentLabel(items[0].studentId, items[0].studentName);
+        const lines = [`[${label} 기초학력 지도 일자 · ${termLabel} 총 ${items.length}회]`];
+        items.forEach(b => {
+          const conf = conflictMap[b.id];
+          const memo = stripZeroWidth(b.reason || '');
+          lines.push(`- ${formatKoreanDate(b.date)} ${b.period}${memo ? ' : ' + memo : ''}${conf?.hasConflict ? ' [⚠️확인필요: ' + conf.issues.map(i => i.label).join(', ') + ']' : ''}`);
+        });
+        copyTextToClipboard(lines.join('\n'), `${label} 기초학력 지도 일자를 복사했습니다.`);
+      }));
+
+      el.querySelector('#btnCopyAllBasic')?.addEventListener('click', () => {
+        const items = [...filteredBasic].sort((a, b) => (a.studentName || '').localeCompare(b.studentName || '') || (a.date || '').localeCompare(b.date || ''));
+        if (!items.length) { showToast('복사할 기초학력 기록이 없습니다.', 'err'); return; }
+        const bySt = {};
+        items.forEach(b => {
+          const lbl = getStudentLabel(b.studentId, b.studentName);
+          if (!bySt[lbl]) bySt[lbl] = [];
+          bySt[lbl].push(b);
+        });
+        const lines = [`[기초학력 지도 일자 정리 · ${termLabel}]`];
+        Object.keys(bySt).forEach(lbl => {
+          const arr = bySt[lbl].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+          lines.push(`\n■ ${lbl} (총 ${arr.length}회)`);
+          arr.forEach(b => {
+            const conf = conflictMap[b.id];
+            const memo = stripZeroWidth(b.reason || '');
+            lines.push(`- ${formatKoreanDate(b.date)} ${b.period}${memo ? ' : ' + memo : ''}${conf?.hasConflict ? ' [⚠️확인: ' + conf.issues.map(i => i.label).join(', ') + ']' : ''}`);
+          });
+        });
+        copyTextToClipboard(lines.join('\n'), '전체 학생 기초학력 지도 일자를 복사했습니다.');
+      });
+
+      el.querySelector('#btnCopyDuties')?.addEventListener('click', () => {
+        const items = [...filteredDuty].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+        if (!items.length) { showToast('복사할 복무 기록이 없습니다.', 'err'); return; }
+        const lines = [`[교사 복무 기록 · ${termLabel} 총 ${items.length}건]`];
+        items.forEach(d => {
+          const tm = d.dutyTime ? ` (${d.dutyTime})` : '';
+          const memo = stripZeroWidth(d.reason || '');
+          lines.push(`- ${formatKoreanDate(d.date)} ${d.type}${tm}${memo ? ' : ' + memo : ''}`);
+        });
+        copyTextToClipboard(lines.join('\n'), '내 복무 기록을 복사했습니다.');
+      });
 
       el.querySelector('#btnCalPrev')?.addEventListener('click', () => { state.attCalYm = shiftMonth(state.attCalYm || curYm, -1); renderAttendanceTab(); });
       el.querySelector('#btnCalNext')?.addEventListener('click', () => { state.attCalYm = shiftMonth(state.attCalYm || curYm, 1); renderAttendanceTab(); });
@@ -1131,7 +1693,7 @@
 
       el.querySelectorAll('[data-edit-att]').forEach(row => row.addEventListener('click', () => {
         const item = state.data.attendance.find(x => x.id === row.dataset.editAtt);
-        if (item) openAttendanceModal(item);
+        if (item) openAttendanceModal(unpackAttendance(item));
       }));
 
       el.querySelectorAll('[data-jump-student]').forEach(row => row.addEventListener('click', () => {
@@ -1710,18 +2272,22 @@
             <button type="button" id="btnBulkFromEmpty" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-[#1E3A5F] text-white">👥 학생 명단 일괄 등록</button>
           </div>`;
       } else {
-        const stAttAll = (state.data.attendance || []).map(unpackAttendance).filter(a => a.studentId === selStudent.id);
+        const allUnpackedAtt = (state.data.attendance || []).map(unpackAttendance);
+        const stAttAll = allUnpackedAtt.filter(a => a.recordKind === 'student' && a.studentId === selStudent.id);
+        const stBasicAll = allUnpackedAtt.filter(a => a.recordKind === 'basic' && a.studentId === selStudent.id);
         const stLogsAll = (state.data.logs || []).filter(l => (l.studentIds || []).includes(selStudent.id));
         const stCnsAll = (state.data.counsels || []).filter(c => c.studentId === selStudent.id);
 
         const matchTerm = (d) => state.stFilterTerm === 'all' || getTermOfDate(d) === state.stFilterTerm;
         const stAtt = stAttAll.filter(a => matchTerm(a.date));
+        const stBasic = stBasicAll.filter(b => matchTerm(b.date));
         const stLogs = stLogsAll.filter(l => matchTerm(l.date));
         const stCns = stCnsAll.filter(c => matchTerm(c.date));
         const pendingDocs = stAtt.filter(a => a.applyToNeis !== false && !a.docSubmitted && a.docType !== '서류 불필요').length;
 
         let timeline = [
           ...stAtt.map(a => ({ kind: 'att', date: a.date, obj: a })),
+          ...stBasic.map(b => ({ kind: 'basic', date: b.date, obj: b })),
           ...stLogs.map(l => ({ kind: 'log', date: l.date, obj: l })),
           ...stCns.map(c => ({ kind: 'cns', date: c.date, obj: c }))
         ].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
@@ -1744,6 +2310,7 @@
               <div class="flex flex-wrap items-center gap-1.5">
                 <button type="button" id="btnCopyStudentSummary" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-white text-[#1E3A5F] hover:bg-sky-50 transition">📋 생기부용 기록 복사</button>
                 <button type="button" id="btnQuickAttSt" class="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white/15 hover:bg-white/25 text-white border border-white/20">+ 출결</button>
+                <button type="button" id="btnQuickBasicSt" class="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-400/30 hover:bg-indigo-400/45 text-white border border-indigo-200/30">+ 기초학력</button>
                 <button type="button" id="btnQuickLogSt" class="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white/15 hover:bg-white/25 text-white border border-white/20">+ 관찰</button>
                 <button type="button" id="btnQuickCnsSt" class="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white/15 hover:bg-white/25 text-white border border-white/20">+ 상담</button>
               </div>
@@ -1751,8 +2318,9 @@
 
             <div class="px-4 py-2.5 border-b border-slate-200 bg-slate-50/90 flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-1">
-                <button type="button" data-stkind="all" class="px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${state.stFilterKind === 'all' ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]' : 'bg-white text-slate-600 border-slate-200'}">전체 (${stAtt.length + stLogs.length + stCns.length})</button>
+                <button type="button" data-stkind="all" class="px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${state.stFilterKind === 'all' ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]' : 'bg-white text-slate-600 border-slate-200'}">전체 (${stAtt.length + stBasic.length + stLogs.length + stCns.length})</button>
                 <button type="button" data-stkind="att" class="px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${state.stFilterKind === 'att' ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]' : 'bg-white text-slate-600 border-slate-200'}">📅 출결 (${stAtt.length}${pendingDocs > 0 ? ' · 미수합 ' + pendingDocs : ''})</button>
+                <button type="button" data-stkind="basic" class="px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${state.stFilterKind === 'basic' ? 'bg-indigo-700 text-white border-indigo-700' : 'bg-white text-indigo-700 border-indigo-200'}">📘 기초학력 (${stBasic.length})</button>
                 <button type="button" data-stkind="log" class="px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${state.stFilterKind === 'log' ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]' : 'bg-white text-slate-600 border-slate-200'}">📝 관찰·사안 (${stLogs.length})</button>
                 <button type="button" data-stkind="cns" class="px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${state.stFilterKind === 'cns' ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]' : 'bg-white text-slate-600 border-slate-200'}">📞 상담 (${stCns.length})</button>
               </div>
@@ -1780,6 +2348,22 @@
                     </div>
                     ${a.reason ? `<div class="text-xs text-slate-700">${formatRichText(a.reason)}</div>` : ''}
                     ${(a.photos?.length || a.videoUrl) ? `<div class="flex flex-wrap gap-1 pt-1">${renderMediaBadgesHtml(a.photos, a.videoUrl)}</div>` : ''}
+                  </div>`;
+                }
+                if (t.kind === 'basic') {
+                  const b = t.obj;
+                  const conf = checkBasicConflictFor(b.date, b.studentId, b.studentName, allUnpackedAtt);
+                  return `<div data-tl-att="${esc(b.id)}" class="p-3 rounded-xl border ${conf.hasConflict ? 'border-red-300 bg-red-50/30' : 'border-indigo-200 bg-indigo-50/20'} hover:bg-indigo-50/40 cursor-pointer space-y-1">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="flex items-center gap-1.5">
+                        <span class="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-indigo-700 text-white">기초학력</span>
+                        <span class="px-2 py-0.5 rounded text-[11px] font-extrabold border ${getBasicStudentChipCls(b.studentId, b.studentName)}">${esc(b.period)}</span>
+                        <span class="text-xs font-bold text-slate-500">${formatKoreanDate(b.date)}</span>
+                      </div>
+                      <span class="text-[11px] font-extrabold ${conf.hasConflict ? 'text-red-600' : 'text-emerald-600'}">${conf.hasConflict ? (conf.severity === 'high' ? '🚨 충돌주의' : '⚠️ 시간확인') : '✓ 정상'}</span>
+                    </div>
+                    ${b.reason ? `<div class="text-xs text-slate-700">${formatRichText(b.reason)}</div>` : ''}
+                    ${conf.hasConflict ? `<div class="text-[11px] font-extrabold text-red-600">${esc(conf.issues.map(i => i.detail).join(' / '))}</div>` : ''}
                   </div>`;
                 }
                 if (t.kind === 'log') {
@@ -1818,7 +2402,7 @@
             <div class="p-2.5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-1.5 max-h-[68vh] overflow-y-auto custom-scroll">
               ${students.length === 0 ? '<div class="col-span-full py-8 text-center text-xs text-slate-400">등록된 학생이 없습니다.</div>' : students.map(s => {
                 const active = selStudent && selStudent.id === s.id;
-                const pDoc = (state.data.attendance || []).map(unpackAttendance).filter(a => a.studentId === s.id && a.applyToNeis !== false && !a.docSubmitted && a.docType !== '서류 불필요').length;
+                const pDoc = (state.data.attendance || []).map(unpackAttendance).filter(a => a.recordKind === 'student' && a.studentId === s.id && a.applyToNeis !== false && !a.docSubmitted && a.docType !== '서류 불필요').length;
                 return `<button type="button" data-pick-st="${esc(s.id)}" class="text-left px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center justify-between gap-1 ${active ? 'bg-[#1E3A5F] text-white border-[#1E3A5F] shadow-sm' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-[#EBF0F7]'}">
                   <span class="truncate"><span class="opacity-70 mr-1">${s.num}.</span>${esc(s.name)}</span>
                   ${pDoc > 0 ? `<span class="shrink-0 w-2 h-2 rounded-full bg-red-500" title="서류 미수합 ${pDoc}건"></span>` : ''}
@@ -1837,19 +2421,26 @@
       el.querySelectorAll('[data-stterm]').forEach(b => b.addEventListener('click', () => { state.stFilterTerm = b.dataset.stterm; renderStudentsTab(); }));
 
       if (selStudent) {
-        el.querySelector('#btnQuickAttSt').addEventListener('click', () => openAttendanceModal({ studentId: selStudent.id, studentName: selStudent.name }));
+        el.querySelector('#btnQuickAttSt').addEventListener('click', () => openAttendanceModal({ recordKind: 'student', studentId: selStudent.id, studentName: selStudent.name }));
+        el.querySelector('#btnQuickBasicSt')?.addEventListener('click', () => openAttendanceModal({ recordKind: 'basic', studentId: selStudent.id, studentName: selStudent.name }));
         el.querySelector('#btnQuickLogSt').addEventListener('click', () => openLogModal({ studentIds: [selStudent.id], studentNames: [selStudent.name] }));
         el.querySelector('#btnQuickCnsSt').addEventListener('click', () => openCounselModal({ studentId: selStudent.id, studentName: selStudent.name }));
         el.querySelector('#btnCopyStudentSummary').addEventListener('click', () => {
           const matchTerm = (d) => state.stFilterTerm === 'all' || getTermOfDate(d) === state.stFilterTerm;
+          const allU = (state.data.attendance || []).map(unpackAttendance);
           const stLogs = (state.data.logs || []).filter(l => (l.studentIds || []).includes(selStudent.id) && matchTerm(l.date)).sort((a, b) => a.date.localeCompare(b.date));
           const stCns = (state.data.counsels || []).filter(c => c.studentId === selStudent.id && matchTerm(c.date)).sort((a, b) => a.date.localeCompare(b.date));
-          const stAtt = (state.data.attendance || []).map(unpackAttendance).filter(a => a.studentId === selStudent.id && matchTerm(a.date) && a.applyToNeis !== false).sort((a, b) => a.date.localeCompare(b.date));
+          const stAtt = allU.filter(a => a.recordKind === 'student' && a.studentId === selStudent.id && matchTerm(a.date) && a.applyToNeis !== false).sort((a, b) => a.date.localeCompare(b.date));
+          const stBasic = allU.filter(a => a.recordKind === 'basic' && a.studentId === selStudent.id && matchTerm(a.date)).sort((a, b) => a.date.localeCompare(b.date));
           const termTitle = state.stFilterTerm === '1' ? '1학기' : state.stFilterTerm === '2' ? '2학기' : '전체';
           const lines = [`[${selStudent.num}번 ${selStudent.name} 누적 기록 요약 (${termTitle})]`];
           if ((state.stFilterKind === 'all' || state.stFilterKind === 'att') && stAtt.length) {
             lines.push('\n■ 출결 - 반영 건 (' + stAtt.length + '건)');
             stAtt.forEach(a => lines.push(`- ${a.date} [${a.type}] ${stripZeroWidth(a.reason || '')} (${a.docType})`));
+          }
+          if ((state.stFilterKind === 'all' || state.stFilterKind === 'basic') && stBasic.length) {
+            lines.push('\n■ 기초학력 지도 (' + stBasic.length + '회)');
+            stBasic.forEach(b => lines.push(`- ${formatKoreanDate(b.date)} [${b.period}] ${stripZeroWidth(b.reason || '')}`));
           }
           if ((state.stFilterKind === 'all' || state.stFilterKind === 'log') && stLogs.length) {
             lines.push('\n■ 관찰·사안 (' + stLogs.length + '건)');
@@ -1862,7 +2453,7 @@
           copyTextToClipboard(lines.join('\n'), `${selStudent.name} 학생(${termTitle}) 기록을 복사했습니다.`);
         });
 
-        el.querySelectorAll('[data-tl-att]').forEach(d => d.addEventListener('click', () => { const x = state.data.attendance.find(a => a.id === d.dataset.tlAtt); if (x) openAttendanceModal(x); }));
+        el.querySelectorAll('[data-tl-att]').forEach(d => d.addEventListener('click', () => { const x = state.data.attendance.find(a => a.id === d.dataset.tlAtt); if (x) openAttendanceModal(unpackAttendance(x)); }));
         el.querySelectorAll('[data-tl-log]').forEach(d => d.addEventListener('click', () => { const x = state.data.logs.find(a => a.id === d.dataset.tlLog); if (x) openLogModal(x); }));
         el.querySelectorAll('[data-tl-cns]').forEach(d => d.addEventListener('click', () => { const x = state.data.counsels.find(a => a.id === d.dataset.tlCns); if (x) openCounselModal(x); }));
       }
@@ -1931,112 +2522,343 @@
     }
 
     /* ============================================================================
-     * 모달 1: 출결 기록 추가 · 수정 (연속 날짜 지원)
+     * 모달 1: 출결 · 내 복무 · 기초학력 통합 기록 모달 (감사 충돌 실시간 경고)
      * ========================================================================== */
     function openAttendanceModal(existingOrPreset) {
-      const isEdit = !!(existingOrPreset && existingOrPreset.id);
+      const unpacked = existingOrPreset ? unpackAttendance(existingOrPreset) : null;
+      const isEdit = !!(unpacked && unpacked.id);
       const students = getActiveStudents();
-      const initDate = (existingOrPreset && existingOrPreset.date) || todayIso();
-      const defStudentId = (existingOrPreset && existingOrPreset.studentId) || (students[0] ? students[0].id : '');
+      const allUnpacked = (state.data.attendance || []).map(unpackAttendance);
+      const initDate = (unpacked && unpacked.date) || todayIso();
+      const initKind = (existingOrPreset && existingOrPreset.recordKind) || (unpacked && unpacked.recordKind) || 'student';
+      const defStudentId = (unpacked && unpacked.studentId && unpacked.studentId !== TEACHER_STUDENT_ID)
+        ? unpacked.studentId
+        : (students[0] ? students[0].id : '');
+
+      // 기존에 기초학력 기록이 있는 학생 ID 목록 (빠른 선택 강조용)
+      const frequentBasicIds = [...new Set(allUnpacked.filter(x => x.recordKind === 'basic' && x.studentId).map(x => x.studentId))];
+
       const form = {
-        id: isEdit ? existingOrPreset.id : '',
+        id: isEdit ? unpacked.id : '',
+        recordKind: initKind, // 'student' | 'duty' | 'basic'
         date: initDate,
         isRange: false,
         endDate: initDate,
         skipWeekends: true,
+        // 학생 출결용
         studentId: defStudentId,
-        studentName: (existingOrPreset && existingOrPreset.studentName) || (students.find(s => s.id === defStudentId)?.name || ''),
-        type: (existingOrPreset && existingOrPreset.type) || '질병결석',
-        reason: stripZeroWidth((existingOrPreset && existingOrPreset.reason) || ''),
-        docType: (existingOrPreset && unpackAttendance(existingOrPreset).docType) || '결석신고서',
-        docSubmitted: !!(existingOrPreset && existingOrPreset.docSubmitted),
-        applyToNeis: existingOrPreset ? unpackAttendance(existingOrPreset).applyToNeis : true,
-        photos: existingOrPreset && Array.isArray(existingOrPreset.photos) ? [...existingOrPreset.photos] : [],
-        videoUrl: (existingOrPreset && existingOrPreset.videoUrl) || ''
+        studentName: (unpacked && unpacked.studentName && unpacked.studentId !== TEACHER_STUDENT_ID)
+          ? unpacked.studentName
+          : (students.find(s => s.id === defStudentId)?.name || ''),
+        type: (unpacked && unpacked.recordKind === 'student' && unpacked.type) || '질병결석',
+        docType: (unpacked && unpacked.recordKind === 'student' && unpacked.docType) || '결석신고서',
+        docSubmitted: !!(unpacked && unpacked.docSubmitted),
+        applyToNeis: (unpacked && unpacked.recordKind === 'student') ? (unpacked.applyToNeis !== false) : true,
+        // 교사 복무용
+        dutyType: (unpacked && unpacked.recordKind === 'duty' && unpacked.type) || '출장',
+        dutyTime: (unpacked && unpacked.recordKind === 'duty') ? (unpacked.dutyTime || '') : '종일',
+        // 기초학력용
+        basicStudentIds: isEdit
+          ? (unpacked.studentId ? [unpacked.studentId] : [])
+          : ((existingOrPreset && existingOrPreset.studentId && existingOrPreset.studentId !== TEACHER_STUDENT_ID) ? [existingOrPreset.studentId] : []),
+        period: (unpacked && unpacked.recordKind === 'basic' && unpacked.period) || '5교시',
+        // 공통
+        reason: stripZeroWidth((unpacked && unpacked.reason) || ''),
+        photos: unpacked && Array.isArray(unpacked.photos) ? [...unpacked.photos] : [],
+        videoUrl: (unpacked && unpacked.videoUrl) || ''
       };
       const root = document.getElementById('modalRoot');
 
       function draw() {
         const rangeRes = (!isEdit && form.isRange) ? buildDateRange(form.date, form.endDate, form.skipWeekends) : { dates: [form.date], error: '' };
+        const checkDates = rangeRes.dates.length ? rangeRes.dates : [form.date];
+        const dayOverview = getDateDayRecords(form.date, allUnpacked.filter(x => x.id !== form.id));
+        const hasDayOverview = dayOverview.duties.length || dayOverview.students.length || dayOverview.basics.length;
+
+        // 실시간 감사 충돌 검사
+        const liveAlerts = [];
+        if (form.recordKind === 'basic') {
+          const otherRecords = allUnpacked.filter(x => x.id !== form.id);
+          checkDates.forEach(dt => {
+            form.basicStudentIds.forEach(sid => {
+              const st = students.find(s => s.id === sid);
+              const sName = st ? st.name : form.studentName;
+              const conf = checkBasicConflictFor(dt, sid, sName, otherRecords);
+              if (conf.hasConflict) {
+                conf.issues.forEach(iss => {
+                  liveAlerts.push({ level: iss.level, text: `${formatKoreanDate(dt)} · ${sName}: ${iss.detail}` });
+                });
+              }
+            });
+            // 학생 미선택 시에도 교사 복무가 있으면 미리 알림
+            if (form.basicStudentIds.length === 0) {
+              const dList = otherRecords.filter(x => x.recordKind === 'duty' && x.date === dt);
+              dList.forEach(d => {
+                liveAlerts.push({
+                  level: isPartialDuty(d) ? 'warn' : 'high',
+                  text: `${formatKoreanDate(dt)}: 교사 복무 [${d.type}${d.dutyTime ? ' ' + d.dutyTime : ''}] 기록이 있습니다.`
+                });
+              });
+            }
+          });
+        } else if (form.recordKind === 'duty') {
+          checkDates.forEach(dt => {
+            allUnpacked.filter(x => x.recordKind === 'basic' && x.date === dt).forEach(b => {
+              liveAlerts.push({
+                level: isPartialDuty({ type: form.dutyType, dutyTime: form.dutyTime }) ? 'warn' : 'high',
+                text: `${formatKoreanDate(dt)}: [${getStudentLabel(b.studentId, b.studentName)} · ${b.period}] 기초학력 기록과 겹칩니다.`
+              });
+            });
+          });
+        } else if (form.recordKind === 'student' && form.studentId) {
+          checkDates.forEach(dt => {
+            allUnpacked.filter(x => x.recordKind === 'basic' && x.date === dt && x.studentId === form.studentId).forEach(b => {
+              const isAbs = !['지각', '조퇴', '결과'].includes(form.type);
+              liveAlerts.push({
+                level: isAbs ? 'high' : 'warn',
+                text: `${formatKoreanDate(dt)}: 이 학생의 기초학력 지도 [${b.period}] 기록과 겹칩니다.`
+              });
+            });
+          });
+        }
+
+        const hasHighAlert = liveAlerts.some(a => a.level === 'high');
+        const headerBg = form.recordKind === 'duty' ? 'bg-rose-700' : (form.recordKind === 'basic' ? 'bg-indigo-700' : 'bg-[#1E3A5F]');
+        const headerTitle = form.recordKind === 'duty'
+          ? (isEdit ? '👩‍🏫 내 복무 기록 수정' : '👩‍🏫 내 복무 기록 등록')
+          : form.recordKind === 'basic'
+          ? (isEdit ? '📘 기초학력 지도 수정' : '📘 기초학력 지도 등록')
+          : (isEdit ? '📅 학생 출결 기록 수정' : '📅 학생 출결 기록 등록');
+
+        const dayOverviewHtml = hasDayOverview ? `
+          <div class="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-1 text-[11px]">
+            <div class="font-extrabold text-slate-600">📌 ${formatKoreanDate(form.date)} 기존 등록 내역</div>
+            <div class="flex flex-wrap gap-1">
+              ${dayOverview.duties.map(d => `<span class="px-2 py-0.5 rounded-md font-extrabold bg-rose-100 text-rose-800 border border-rose-200">👩‍🏫 ${esc(d.type)}${d.dutyTime ? ' ' + esc(d.dutyTime) : ''}</span>`).join('')}
+              ${dayOverview.students.map(s => `<span class="px-2 py-0.5 rounded-md font-bold border ${getAttTypeBadgeCls(s.type)}">${esc(s.studentName)}(${esc(getShortAttLabel(s.type))})${s.applyToNeis === false ? '·미반영' : ''}</span>`).join('')}
+              ${dayOverview.basics.map(b => `<span class="px-2 py-0.5 rounded-md font-extrabold bg-indigo-100 text-indigo-800 border border-indigo-200">📘 ${esc(b.studentName)}·${esc(b.period)}</span>`).join('')}
+            </div>
+          </div>` : '';
+
+        const liveAlertHtml = liveAlerts.length > 0 ? `
+          <div class="rounded-xl border p-3 space-y-1 ${hasHighAlert ? 'bg-red-50 border-red-300 text-red-800' : 'bg-orange-50 border-orange-300 text-orange-900'}">
+            <div class="text-xs font-extrabold">${hasHighAlert ? '🚨 감사 지적 주의! 겹치는 기록이 발견되었습니다' : '⚠️ 시간·교시 대조 확인 필요'}</div>
+            <ul class="text-[11.5px] font-bold space-y-0.5 list-disc pl-4">
+              ${liveAlerts.slice(0, 8).map(a => `<li>${esc(a.text)}</li>`).join('')}
+              ${liveAlerts.length > 8 ? `<li>외 ${liveAlerts.length - 8}건 더 있음</li>` : ''}
+            </ul>
+          </div>` : (form.recordKind === 'basic' && form.basicStudentIds.length > 0 ? `
+          <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-extrabold text-emerald-800">
+            ✅ 감사 점검 이상 없음 — 선택한 날짜에 해당 학생 결석·조퇴 및 교사 복무 기록이 없습니다.
+          </div>` : '');
+
+        let bodyFieldsHtml = '';
+
+        if (form.recordKind === 'duty') {
+          bodyFieldsHtml = `
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="space-y-1">
+                <label class="text-xs font-extrabold text-slate-600">${!isEdit && form.isRange ? '시작일' : '날짜'}</label>
+                <input type="date" id="attDate" value="${esc(form.date)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-sm font-bold" />
+              </div>
+              <div class="space-y-1">
+                <label class="text-xs font-extrabold text-slate-600">시간 · 범위 (직접 입력 가능)</label>
+                <input type="text" id="dutyTimeIn" value="${esc(form.dutyTime)}" placeholder="예: 종일, 15:30~, 15:10~15:50" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-sm font-bold" />
+              </div>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              ${DUTY_TIME_PRESETS.map(tp => `<button type="button" data-dtime="${tp}" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${form.dutyTime === tp ? 'bg-rose-700 text-white border-rose-700' : 'bg-white text-slate-600 border-slate-300 hover:bg-rose-50'}">${tp}</button>`).join('')}
+            </div>
+
+            ${!isEdit ? `
+              <div class="rounded-xl border ${form.isRange ? 'border-rose-300 bg-rose-50/50' : 'border-slate-200 bg-slate-50/75'} p-3 space-y-2">
+                <label class="flex items-center justify-between gap-2 cursor-pointer select-none">
+                  <span class="flex items-center gap-2 text-xs font-extrabold text-rose-800">
+                    <input type="checkbox" id="attRangeChk" ${form.isRange ? 'checked' : ''} class="w-4 h-4 rounded text-rose-600" />
+                    여러 날 연속 등록 (출장·연가·휴가 등)
+                  </span>
+                  ${form.isRange && rangeRes.dates.length ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-rose-700 text-white">총 ${rangeRes.dates.length}일</span>` : ''}
+                </label>
+                ${form.isRange ? `
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-slate-200">
+                    <input type="date" id="attEndDate" min="${esc(form.date)}" value="${esc(form.endDate)}" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-sm font-bold" />
+                    <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer"><input type="checkbox" id="attSkipWk" ${form.skipWeekends ? 'checked' : ''} class="w-4 h-4 rounded" />주말 제외</label>
+                  </div>
+                  ${rangeRes.error ? `<div class="text-xs font-bold text-red-600">⚠️ ${esc(rangeRes.error)}</div>` : ''}
+                ` : ''}
+              </div>` : ''}
+
+            <div class="space-y-1.5">
+              <label class="text-xs font-extrabold text-slate-600">복무 구분</label>
+              <div class="flex flex-wrap gap-1.5">
+                ${DUTY_TYPES.map(t => `<button type="button" data-dtype="${t}" class="px-2.5 py-1.5 rounded-xl text-xs font-bold border transition ${form.dutyType === t ? 'bg-rose-700 text-white border-rose-700' : 'bg-white text-slate-600 border-slate-300 hover:bg-rose-50'}">${t}</button>`).join('')}
+              </div>
+            </div>
+
+            <div class="space-y-1">
+              <label class="text-xs font-extrabold text-slate-600">세부 내용 · 메모 (선택)</label>
+              <input type="text" id="attReason" value="${esc(form.reason)}" placeholder="예: 교육청 연수 출장, 병원 조퇴, 2학년 현장체험학습" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm" />
+            </div>
+          `;
+        } else if (form.recordKind === 'basic') {
+          const orderedStudents = [...students].sort((a, b) => {
+            const af = frequentBasicIds.includes(a.id) ? 0 : 1;
+            const bf = frequentBasicIds.includes(b.id) ? 0 : 1;
+            return af - bf || a.num - b.num;
+          });
+          bodyFieldsHtml = `
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="space-y-1">
+                <label class="text-xs font-extrabold text-slate-600">${!isEdit && form.isRange ? '시작일' : '지도 일자'}</label>
+                <input type="date" id="attDate" value="${esc(form.date)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-sm font-bold" />
+              </div>
+              <div class="space-y-1">
+                <label class="text-xs font-extrabold text-slate-600">지도 교시 · 시간 (직접 입력 가능)</label>
+                <input type="text" id="basicPeriodIn" value="${esc(form.period)}" placeholder="예: 5교시, 6교시, 방과후(13:20~)" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-sm font-bold" />
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="text-xs font-extrabold text-slate-600">교시 빠른 선택</label>
+              <div class="flex flex-wrap gap-1.5">
+                ${BASIC_PERIODS.map(p => `<button type="button" data-bperiod="${p}" class="px-2.5 py-1 rounded-xl text-xs font-bold border transition ${form.period === p ? 'bg-indigo-700 text-white border-indigo-700' : 'bg-white text-slate-600 border-slate-300 hover:bg-indigo-50'}">${p}</button>`).join('')}
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between">
+                <label class="text-xs font-extrabold text-slate-600">${isEdit ? '지도 학생 선택' : `지도 학생 선택 (다중 선택 가능 · ${form.basicStudentIds.length}명)`}</label>
+                ${!isEdit && form.basicStudentIds.length ? '<button type="button" id="btnClearBasicSt" class="text-[11px] font-bold text-slate-400 hover:text-slate-600">선택 해제</button>' : ''}
+              </div>
+              <div class="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto custom-scroll p-2 rounded-xl border border-slate-200 bg-slate-50/70">
+                ${orderedStudents.length === 0 ? '<span class="text-xs text-slate-400">먼저 학생 명단을 등록해 주세요.</span>' : orderedStudents.map(s => {
+                  const sel = form.basicStudentIds.includes(s.id);
+                  const isFreq = frequentBasicIds.includes(s.id);
+                  return `<button type="button" data-bst="${esc(s.id)}" class="px-2.5 py-1 rounded-lg text-xs font-bold border transition ${sel ? 'bg-indigo-700 text-white border-indigo-700 shadow-sm' : (isFreq ? 'bg-indigo-50 text-indigo-800 border-indigo-300 hover:bg-indigo-100' : 'bg-white text-slate-700 border-slate-200 hover:bg-[#EBF0F7]')}">${isFreq && !sel ? '⭐' : ''}${s.num}.${esc(s.name)}</button>`;
+                }).join('')}
+              </div>
+            </div>
+
+            ${!isEdit ? `
+              <div class="rounded-xl border ${form.isRange ? 'border-indigo-300 bg-indigo-50/50' : 'border-slate-200 bg-slate-50/75'} p-3 space-y-2">
+                <label class="flex items-center justify-between gap-2 cursor-pointer select-none">
+                  <span class="flex items-center gap-2 text-xs font-extrabold text-indigo-900">
+                    <input type="checkbox" id="attRangeChk" ${form.isRange ? 'checked' : ''} class="w-4 h-4 rounded text-indigo-700" />
+                    여러 날 연속 일괄 등록
+                  </span>
+                  ${form.isRange && rangeRes.dates.length ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-indigo-700 text-white">총 ${rangeRes.dates.length}일</span>` : ''}
+                </label>
+                ${form.isRange ? `
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-slate-200">
+                    <input type="date" id="attEndDate" min="${esc(form.date)}" value="${esc(form.endDate)}" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-sm font-bold" />
+                    <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer"><input type="checkbox" id="attSkipWk" ${form.skipWeekends ? 'checked' : ''} class="w-4 h-4 rounded" />주말 제외</label>
+                  </div>
+                  ${rangeRes.error ? `<div class="text-xs font-bold text-red-600">⚠️ ${esc(rangeRes.error)}</div>` : ''}
+                ` : ''}
+              </div>` : ''}
+
+            <div class="space-y-1">
+              <label class="text-xs font-extrabold text-slate-600">지도 내용 · 메모 (선택)</label>
+              <input type="text" id="attReason" value="${esc(form.reason)}" placeholder="예: 받아쓰기 3급, 두 자리 덧셈·뺄셈 보충 학습" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm" />
+            </div>
+          `;
+        } else {
+          bodyFieldsHtml = `
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="space-y-1">
+                <label class="text-xs font-extrabold text-slate-600">${!isEdit && form.isRange ? '시작일' : '날짜'}</label>
+                <input type="date" id="attDate" value="${esc(form.date)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-sm font-bold" />
+              </div>
+              <div class="space-y-1">
+                <label class="text-xs font-extrabold text-slate-600">학생 선택</label>
+                <select id="attStudent" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-sm font-bold">
+                  ${students.length === 0 ? '<option value="">먼저 학생 명단을 등록하세요</option>' : students.map(s => `<option value="${esc(s.id)}" ${form.studentId === s.id ? 'selected' : ''}>${s.num}번 ${esc(s.name)}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+
+            ${!isEdit ? `
+              <div class="rounded-xl border ${form.isRange ? 'border-[#3B5998]/40 bg-[#EBF0F7]/45' : 'border-slate-200 bg-slate-50/75'} p-3 space-y-2">
+                <label class="flex items-center justify-between gap-2 cursor-pointer select-none">
+                  <span class="flex items-center gap-2 text-xs font-extrabold text-[#1E3A5F]">
+                    <input type="checkbox" id="attRangeChk" ${form.isRange ? 'checked' : ''} class="w-4 h-4 rounded text-[#1E3A5F]" />
+                    여러 날 연속 등록 (병결·체험학습 등)
+                  </span>
+                  ${form.isRange && rangeRes.dates.length ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-[#1E3A5F] text-white">총 ${rangeRes.dates.length}일</span>` : ''}
+                </label>
+                ${form.isRange ? `
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-slate-200">
+                    <input type="date" id="attEndDate" min="${esc(form.date)}" value="${esc(form.endDate)}" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-sm font-bold" />
+                    <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer"><input type="checkbox" id="attSkipWk" ${form.skipWeekends ? 'checked' : ''} class="w-4 h-4 rounded" />주말 제외</label>
+                  </div>
+                  ${rangeRes.error ? `<div class="text-xs font-bold text-red-600">⚠️ ${esc(rangeRes.error)}</div>` : ''}
+                ` : ''}
+              </div>` : ''}
+
+            <div class="space-y-1.5">
+              <label class="text-xs font-extrabold text-slate-600">출결 구분</label>
+              <div class="flex flex-wrap gap-1.5">
+                ${ATT_TYPES.map(t => `<button type="button" data-atype="${t}" class="px-2.5 py-1.5 rounded-xl text-xs font-bold border transition ${form.type === t ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]' : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'}">${t}</button>`).join('')}
+              </div>
+            </div>
+
+            <div class="space-y-1">
+              <label class="text-xs font-extrabold text-slate-600">사유 · 메모</label>
+              <input type="text" id="attReason" value="${esc(form.reason)}" placeholder="예: 감기 몸살 병원 진료, 가족동반 제주 체험학습" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm" />
+            </div>
+
+            <label class="flex items-start gap-2.5 p-3 rounded-xl border ${form.applyToNeis ? 'border-[#3B5998]/40 bg-[#EBF0F7]/60' : 'border-dashed border-slate-400 bg-slate-100'} cursor-pointer select-none">
+              <input type="checkbox" id="attApplyChk" ${form.applyToNeis ? 'checked' : ''} class="mt-0.5 w-4 h-4 rounded text-[#1E3A5F]" />
+              <div>
+                <div class="text-xs sm:text-sm font-extrabold ${form.applyToNeis ? 'text-[#1E3A5F]' : 'text-slate-600'}">${form.applyToNeis ? '✅ 나이스(출결)에 실제 반영' : '📝 출결 미반영 (기록만 보관)'}</div>
+                <div class="text-[11px] text-slate-500">서류 미비·담임 재량 등으로 그냥 넘길 건은 체크를 해제하면 기록은 남되 대조표 누계에서 제외됩니다.</div>
+              </div>
+            </label>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+              <div class="space-y-1">
+                <label class="text-xs font-extrabold text-slate-600">증빙 서류 종류</label>
+                <select id="attDocType" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs sm:text-sm font-bold">
+                  ${DOC_TYPES.map(d => `<option value="${d}" ${form.docType === d ? 'selected' : ''}>${d}</option>`).join('')}
+                </select>
+              </div>
+              <label class="flex items-center gap-2 p-2.5 rounded-xl border ${form.docSubmitted ? 'border-emerald-300 bg-emerald-50' : 'border-slate-200 bg-slate-50'} cursor-pointer select-none">
+                <input type="checkbox" id="attDocSub" ${form.docSubmitted ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-600" />
+                <span class="text-xs font-extrabold ${form.docSubmitted ? 'text-emerald-800' : 'text-slate-700'}">증빙 서류 수합 완료</span>
+              </label>
+            </div>
+          `;
+        }
+
+        const totalSaveCount = form.recordKind === 'basic'
+          ? (isEdit ? 1 : rangeRes.dates.length * Math.max(1, form.basicStudentIds.length))
+          : (isEdit ? 1 : rangeRes.dates.length);
+
         root.innerHTML = `
           <div id="mBackdrop" class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/50 backdrop-blur-[2px]">
             <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-xl w-full max-h-[92vh] flex flex-col overflow-hidden animate-fade-in">
-              <div class="bg-[#1E3A5F] px-5 py-3.5 text-white flex items-center justify-between shrink-0">
-                <h3 class="text-base font-extrabold">${isEdit ? '📅 출결 기록 수정' : '📅 출결 기록 등록'}</h3>
+              <div class="${headerBg} px-5 py-3.5 text-white flex items-center justify-between shrink-0 transition-colors">
+                <h3 class="text-base font-extrabold">${headerTitle}</h3>
                 <button type="button" id="mClose" class="text-white/75 hover:text-white p-1">✕</button>
               </div>
               <div class="p-4 sm:p-5 overflow-y-auto custom-scroll space-y-3.5 flex-1">
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div class="space-y-1">
-                    <label class="text-xs font-extrabold text-slate-600">${!isEdit && form.isRange ? '시작일' : '날짜'}</label>
-                    <input type="date" id="attDate" value="${esc(form.date)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-sm font-bold" />
-                  </div>
-                  <div class="space-y-1">
-                    <label class="text-xs font-extrabold text-slate-600">학생 선택</label>
-                    <select id="attStudent" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-sm font-bold">
-                      ${students.length === 0 ? '<option value="">먼저 학생 명단을 등록하세요</option>' : students.map(s => `<option value="${esc(s.id)}" ${form.studentId === s.id ? 'selected' : ''}>${s.num}번 ${esc(s.name)}</option>`).join('')}
-                    </select>
-                  </div>
-                </div>
-
                 ${!isEdit ? `
-                  <div class="rounded-xl border ${form.isRange ? 'border-[#3B5998]/40 bg-[#EBF0F7]/45' : 'border-slate-200 bg-slate-50/75'} p-3 space-y-2">
-                    <label class="flex items-center justify-between gap-2 cursor-pointer select-none">
-                      <span class="flex items-center gap-2 text-xs font-extrabold text-[#1E3A5F]">
-                        <input type="checkbox" id="attRangeChk" ${form.isRange ? 'checked' : ''} class="w-4 h-4 rounded text-[#1E3A5F]" />
-                        여러 날 연속 등록 (병결·체험학습 등)
-                      </span>
-                      ${form.isRange && rangeRes.dates.length ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-[#1E3A5F] text-white">총 ${rangeRes.dates.length}일</span>` : ''}
-                    </label>
-                    ${form.isRange ? `
-                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-slate-200">
-                        <input type="date" id="attEndDate" min="${esc(form.date)}" value="${esc(form.endDate)}" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-sm font-bold" />
-                        <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer"><input type="checkbox" id="attSkipWk" ${form.skipWeekends ? 'checked' : ''} class="w-4 h-4 rounded" />주말 제외</label>
-                      </div>
-                      ${rangeRes.error ? `<div class="text-xs font-bold text-red-600">⚠️ ${esc(rangeRes.error)}</div>` : ''}
-                    ` : ''}
+                  <div class="grid grid-cols-3 rounded-xl bg-slate-100 p-1 gap-1">
+                    <button type="button" data-rkind="student" class="py-2 rounded-lg text-xs font-extrabold transition ${form.recordKind === 'student' ? 'bg-[#1E3A5F] text-white shadow-sm' : 'text-slate-600 hover:bg-white/60'}">📅 학생 출결</button>
+                    <button type="button" data-rkind="duty" class="py-2 rounded-lg text-xs font-extrabold transition ${form.recordKind === 'duty' ? 'bg-rose-700 text-white shadow-sm' : 'text-slate-600 hover:bg-white/60'}">👩‍🏫 내 복무</button>
+                    <button type="button" data-rkind="basic" class="py-2 rounded-lg text-xs font-extrabold transition ${form.recordKind === 'basic' ? 'bg-indigo-700 text-white shadow-sm' : 'text-slate-600 hover:bg-white/60'}">📘 기초학력 지도</button>
                   </div>` : ''}
 
-                <div class="space-y-1.5">
-                  <label class="text-xs font-extrabold text-slate-600">출결 구분</label>
-                  <div class="flex flex-wrap gap-1.5">
-                    ${ATT_TYPES.map(t => `<button type="button" data-atype="${t}" class="px-2.5 py-1.5 rounded-xl text-xs font-bold border transition ${form.type === t ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]' : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'}">${t}</button>`).join('')}
-                  </div>
-                </div>
-
-                <div class="space-y-1">
-                  <label class="text-xs font-extrabold text-slate-600">사유 · 메모</label>
-                  <input type="text" id="attReason" value="${esc(form.reason)}" placeholder="예: 감기 몸살 병원 진료, 가족동반 제주 체험학습" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm" />
-                </div>
-
-                <label class="flex items-start gap-2.5 p-3 rounded-xl border ${form.applyToNeis ? 'border-[#3B5998]/40 bg-[#EBF0F7]/60' : 'border-dashed border-slate-400 bg-slate-100'} cursor-pointer select-none">
-                  <input type="checkbox" id="attApplyChk" ${form.applyToNeis ? 'checked' : ''} class="mt-0.5 w-4 h-4 rounded text-[#1E3A5F]" />
-                  <div>
-                    <div class="text-xs sm:text-sm font-extrabold ${form.applyToNeis ? 'text-[#1E3A5F]' : 'text-slate-600'}">${form.applyToNeis ? '✅ 나이스(출결)에 실제 반영' : '📝 출결 미반영 (기록만 보관)'}</div>
-                    <div class="text-[11px] text-slate-500">서류 미비·담임 재량 등으로 그냥 넘길 건은 체크를 해제하면 기록은 남되 대조표 누계에서 제외됩니다.</div>
-                  </div>
-                </label>
-
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                  <div class="space-y-1">
-                    <label class="text-xs font-extrabold text-slate-600">증빙 서류 종류</label>
-                    <select id="attDocType" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs sm:text-sm font-bold">
-                      ${DOC_TYPES.map(d => `<option value="${d}" ${form.docType === d ? 'selected' : ''}>${d}</option>`).join('')}
-                    </select>
-                  </div>
-                  <label class="flex items-center gap-2 p-2.5 rounded-xl border ${form.docSubmitted ? 'border-emerald-300 bg-emerald-50' : 'border-slate-200 bg-slate-50'} cursor-pointer select-none">
-                    <input type="checkbox" id="attDocSub" ${form.docSubmitted ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-600" />
-                    <span class="text-xs font-extrabold ${form.docSubmitted ? 'text-emerald-800' : 'text-slate-700'}">증빙 서류 수합 완료</span>
-                  </label>
-                </div>
-
+                ${dayOverviewHtml}
+                ${liveAlertHtml}
+                ${bodyFieldsHtml}
                 ${buildPhotoUploaderHtml(form.photos, form.videoUrl)}
               </div>
               <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
                 ${isEdit ? '<button type="button" id="btnDelAtt" class="px-3 py-1.5 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50 border border-red-200">🗑️ 삭제</button>' : '<span></span>'}
                 <div class="flex items-center gap-2">
                   <button type="button" id="btnCancelAtt" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-slate-600 hover:bg-slate-200">취소</button>
-                  <button type="button" id="btnSaveAtt" class="px-5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-[#1E3A5F] hover:bg-[#3B5998] text-white shadow-sm">${isEdit ? '수정 저장' : (form.isRange && rangeRes.dates.length > 1 ? `${rangeRes.dates.length}일 일괄 저장` : '저장')}</button>
+                  <button type="button" id="btnSaveAtt" class="px-5 py-2 rounded-xl text-xs sm:text-sm font-extrabold ${headerBg} hover:opacity-90 text-white shadow-sm">${isEdit ? '수정 저장' : (totalSaveCount > 1 ? `${totalSaveCount}건 일괄 저장` : '저장')}</button>
                 </div>
               </div>
             </div>
@@ -2045,64 +2867,176 @@
         root.querySelector('#mClose').addEventListener('click', closeModal);
         root.querySelector('#btnCancelAtt').addEventListener('click', closeModal);
         root.querySelector('#mBackdrop').addEventListener('click', e => { if (e.target.id === 'mBackdrop') closeModal(); });
+        root.querySelectorAll('[data-rkind]').forEach(b => b.addEventListener('click', () => { form.recordKind = b.dataset.rkind; draw(); }));
+
         root.querySelector('#attDate').addEventListener('change', e => { form.date = e.target.value; if (form.endDate < form.date) form.endDate = form.date; draw(); });
-        root.querySelector('#attStudent').addEventListener('change', e => {
-          form.studentId = e.target.value;
-          const st = students.find(s => s.id === form.studentId);
-          form.studentName = st ? st.name : '';
-        });
         root.querySelector('#attRangeChk')?.addEventListener('change', e => { form.isRange = e.target.checked; if (form.isRange && form.endDate <= form.date) form.endDate = addDays(form.date, 2); draw(); });
         root.querySelector('#attEndDate')?.addEventListener('change', e => { form.endDate = e.target.value; draw(); });
         root.querySelector('#attSkipWk')?.addEventListener('change', e => { form.skipWeekends = e.target.checked; draw(); });
+        root.querySelector('#attReason')?.addEventListener('input', e => { form.reason = e.target.value; });
+
+        // 학생 출결 전용 바인딩
+        root.querySelector('#attStudent')?.addEventListener('change', e => {
+          form.studentId = e.target.value;
+          const st = students.find(s => s.id === form.studentId);
+          form.studentName = st ? st.name : '';
+          draw();
+        });
         root.querySelectorAll('[data-atype]').forEach(b => b.addEventListener('click', () => { form.type = b.dataset.atype; draw(); }));
-        root.querySelector('#attReason').addEventListener('input', e => { form.reason = e.target.value; });
-        root.querySelector('#attDocType').addEventListener('change', e => { form.docType = e.target.value; });
-        root.querySelector('#attApplyChk').addEventListener('change', e => { form.applyToNeis = e.target.checked; draw(); });
-        root.querySelector('#attDocSub').addEventListener('change', e => { form.docSubmitted = e.target.checked; draw(); });
-        bindPhotoUploader(root, form, '출결_' + (form.studentName || ''), draw);
+        root.querySelector('#attDocType')?.addEventListener('change', e => { form.docType = e.target.value; });
+        root.querySelector('#attApplyChk')?.addEventListener('change', e => { form.applyToNeis = e.target.checked; draw(); });
+        root.querySelector('#attDocSub')?.addEventListener('change', e => { form.docSubmitted = e.target.checked; draw(); });
+
+        // 교사 복무 전용 바인딩
+        root.querySelector('#dutyTimeIn')?.addEventListener('input', e => { form.dutyTime = e.target.value; });
+        root.querySelectorAll('[data-dtime]').forEach(b => b.addEventListener('click', () => { form.dutyTime = b.dataset.dtime; draw(); }));
+        root.querySelectorAll('[data-dtype]').forEach(b => b.addEventListener('click', () => {
+          form.dutyType = b.dataset.dtype;
+          if ((form.dutyType === '조퇴' || form.dutyType === '외출·지각') && form.dutyTime === '종일') form.dutyTime = '15:30~';
+          else if (form.dutyType === '방과후 대타' && form.dutyTime === '종일') form.dutyTime = '15:10~15:50';
+          draw();
+        }));
+
+        // 기초학력 전용 바인딩
+        root.querySelector('#basicPeriodIn')?.addEventListener('input', e => { form.period = e.target.value; });
+        root.querySelectorAll('[data-bperiod]').forEach(b => b.addEventListener('click', () => { form.period = b.dataset.bperiod; draw(); }));
+        root.querySelector('#btnClearBasicSt')?.addEventListener('click', () => { form.basicStudentIds = []; draw(); });
+        root.querySelectorAll('[data-bst]').forEach(b => b.addEventListener('click', () => {
+          const sid = b.dataset.bst;
+          if (isEdit) {
+            form.basicStudentIds = [sid];
+          } else {
+            form.basicStudentIds = form.basicStudentIds.includes(sid)
+              ? form.basicStudentIds.filter(x => x !== sid)
+              : [...form.basicStudentIds, sid];
+          }
+          draw();
+        }));
+
+        const photoTag = form.recordKind === 'duty' ? '복무_' + form.dutyType : (form.recordKind === 'basic' ? '기초학력' : '출결_' + (form.studentName || ''));
+        bindPhotoUploader(root, form, photoTag, draw);
 
         root.querySelector('#btnDelAtt')?.addEventListener('click', async () => {
-          if (!confirm('이 출결 기록을 삭제할까요?')) return;
+          const delMsg = form.recordKind === 'duty' ? '이 복무 기록을 삭제할까요?' : (form.recordKind === 'basic' ? '이 기초학력 지도 기록을 삭제할까요?' : '이 출결 기록을 삭제할까요?');
+          if (!confirm(delMsg)) return;
           const btn = root.querySelector('#btnDelAtt'); btn.disabled = true; btn.textContent = '삭제 중...';
           try {
             const res = await callApi('deleteAttendance', { id: form.id });
             if (!res.ok) throw new Error(res.message);
             state.data.attendance = state.data.attendance.filter(x => x.id !== form.id);
             state.updatedAt = res.updatedAt || state.updatedAt;
-            saveDataCache(); updateSyncBadge(); closeModal(); renderAll(); showToast('출결 기록을 삭제했습니다.', 'ok');
+            saveDataCache(); updateSyncBadge(); closeModal(); renderAll(); showToast('기록을 삭제했습니다.', 'ok');
           } catch (err) { showToast('삭제 실패: ' + err.message, 'err'); btn.disabled = false; btn.textContent = '🗑️ 삭제'; }
         });
 
         root.querySelector('#btnSaveAtt').addEventListener('click', async () => {
-          if (!form.studentId) { showToast('학생을 선택해 주세요.', 'err'); return; }
           if (!isEdit && form.isRange && rangeRes.error) { showToast(rangeRes.error, 'err'); return; }
-          const st = students.find(s => s.id === form.studentId);
-          const sName = st ? st.name : form.studentName;
+
+          if (form.recordKind === 'student' && !form.studentId) { showToast('학생을 선택해 주세요.', 'err'); return; }
+          if (form.recordKind === 'basic') {
+            if (!form.basicStudentIds.length) { showToast('기초학력 지도 학생을 1명 이상 선택해 주세요.', 'err'); return; }
+            if (!String(form.period || '').trim()) { showToast('지도 교시 또는 시간을 입력해 주세요.', 'err'); return; }
+          }
+
+          if (liveAlerts.length > 0) {
+            const warnMsg = (hasHighAlert
+              ? '🚨 감사 지적 위험!\n\n'
+              : '⚠️ 시간·교시 대조 확인 필요!\n\n')
+              + liveAlerts.slice(0, 4).map(a => '- ' + a.text).join('\n')
+              + '\n\n그래도 이대로 저장할까요?';
+            if (!confirm(warnMsg)) return;
+          }
+
           const btn = root.querySelector('#btnSaveAtt'); btn.disabled = true; btn.textContent = '저장 중...';
           try {
-            const packedDoc = packDocType(form.docType, form.applyToNeis);
-            if (isEdit) {
-              const res = await callApi('updateAttendance', {
-                id: form.id, date: form.date, studentId: form.studentId, studentName: sName,
-                type: form.type, reason: safeSheetText(form.reason), docType: packedDoc,
-                docSubmitted: form.docSubmitted, photos: form.photos, videoUrl: form.videoUrl.trim()
-              });
-              if (!res.ok) throw new Error(res.message);
-              const idx = state.data.attendance.findIndex(x => x.id === form.id);
-              if (idx !== -1) state.data.attendance[idx] = unpackAttendance(res.item);
+            if (form.recordKind === 'duty') {
+              const packedDoc = packDutyDocType(form.dutyTime);
+              if (isEdit) {
+                const res = await callApi('updateAttendance', {
+                  id: form.id, date: form.date, studentId: TEACHER_STUDENT_ID, studentName: '교사 복무',
+                  type: form.dutyType, reason: safeSheetText(form.reason), docType: packedDoc,
+                  docSubmitted: true, photos: form.photos, videoUrl: form.videoUrl.trim()
+                });
+                if (!res.ok) throw new Error(res.message);
+                const idx = state.data.attendance.findIndex(x => x.id === form.id);
+                if (idx !== -1) state.data.attendance[idx] = unpackAttendance(res.item);
+                state.updatedAt = res.updatedAt || state.updatedAt;
+              } else {
+                const items = rangeRes.dates.map(d => ({
+                  date: d, studentId: TEACHER_STUDENT_ID, studentName: '교사 복무',
+                  type: form.dutyType, reason: safeSheetText(form.reason), docType: packedDoc,
+                  docSubmitted: true, photos: form.photos, videoUrl: form.videoUrl.trim()
+                }));
+                const res = await callApi('addAttendance', { items });
+                if (!res.ok) throw new Error(res.message);
+                state.data.attendance.push(...(res.items || []).map(unpackAttendance));
+                state.updatedAt = res.updatedAt || state.updatedAt;
+              }
+              saveDataCache(); updateSyncBadge(); closeModal(); renderAll();
+              showToast('내 복무 기록을 저장했습니다.', 'ok');
+            } else if (form.recordKind === 'basic') {
+              const packedDoc = packBasicDocType(form.period);
+              if (isEdit) {
+                const sid = form.basicStudentIds[0];
+                const st = students.find(s => s.id === sid);
+                const sName = st ? st.name : form.studentName;
+                const res = await callApi('updateAttendance', {
+                  id: form.id, date: form.date, studentId: sid, studentName: sName,
+                  type: '기초학력', reason: safeSheetText(form.reason), docType: packedDoc,
+                  docSubmitted: true, photos: form.photos, videoUrl: form.videoUrl.trim()
+                });
+                if (!res.ok) throw new Error(res.message);
+                const idx = state.data.attendance.findIndex(x => x.id === form.id);
+                if (idx !== -1) state.data.attendance[idx] = unpackAttendance(res.item);
+                state.updatedAt = res.updatedAt || state.updatedAt;
+              } else {
+                const items = [];
+                rangeRes.dates.forEach(d => {
+                  form.basicStudentIds.forEach(sid => {
+                    const st = students.find(s => s.id === sid);
+                    const sName = st ? st.name : '';
+                    items.push({
+                      date: d, studentId: sid, studentName: sName,
+                      type: '기초학력', reason: safeSheetText(form.reason), docType: packedDoc,
+                      docSubmitted: true, photos: form.photos, videoUrl: form.videoUrl.trim()
+                    });
+                  });
+                });
+                const res = await callApi('addAttendance', { items });
+                if (!res.ok) throw new Error(res.message);
+                state.data.attendance.push(...(res.items || []).map(unpackAttendance));
+                state.updatedAt = res.updatedAt || state.updatedAt;
+              }
+              saveDataCache(); updateSyncBadge(); closeModal(); renderAll();
+              showToast('기초학력 지도 기록을 저장했습니다.', 'ok');
             } else {
-              const items = rangeRes.dates.map(d => ({
-                date: d, studentId: form.studentId, studentName: sName,
-                type: form.type, reason: safeSheetText(form.reason), docType: packedDoc,
-                docSubmitted: form.docSubmitted, photos: form.photos, videoUrl: form.videoUrl.trim()
-              }));
-              const res = await callApi('addAttendance', { items });
-              if (!res.ok) throw new Error(res.message);
-              state.data.attendance.push(...(res.items || []).map(unpackAttendance));
+              const st = students.find(s => s.id === form.studentId);
+              const sName = st ? st.name : form.studentName;
+              const packedDoc = packDocType(form.docType, form.applyToNeis);
+              if (isEdit) {
+                const res = await callApi('updateAttendance', {
+                  id: form.id, date: form.date, studentId: form.studentId, studentName: sName,
+                  type: form.type, reason: safeSheetText(form.reason), docType: packedDoc,
+                  docSubmitted: form.docSubmitted, photos: form.photos, videoUrl: form.videoUrl.trim()
+                });
+                if (!res.ok) throw new Error(res.message);
+                const idx = state.data.attendance.findIndex(x => x.id === form.id);
+                if (idx !== -1) state.data.attendance[idx] = unpackAttendance(res.item);
+                state.updatedAt = res.updatedAt || state.updatedAt;
+              } else {
+                const items = rangeRes.dates.map(d => ({
+                  date: d, studentId: form.studentId, studentName: sName,
+                  type: form.type, reason: safeSheetText(form.reason), docType: packedDoc,
+                  docSubmitted: form.docSubmitted, photos: form.photos, videoUrl: form.videoUrl.trim()
+                }));
+                const res = await callApi('addAttendance', { items });
+                if (!res.ok) throw new Error(res.message);
+                state.data.attendance.push(...(res.items || []).map(unpackAttendance));
+                state.updatedAt = res.updatedAt || state.updatedAt;
+              }
+              saveDataCache(); updateSyncBadge(); closeModal(); renderAll();
+              showToast('출결 기록을 저장했습니다.', 'ok');
             }
-            state.updatedAt = state.updatedAt;
-            saveDataCache(); updateSyncBadge(); closeModal(); renderAll();
-            showToast('출결 기록을 저장했습니다.', 'ok');
           } catch (err) { showToast('저장 실패: ' + err.message, 'err'); btn.disabled = false; btn.textContent = '저장'; }
         });
       }
@@ -2590,7 +3524,11 @@
                   <div class="text-xs sm:text-sm font-extrabold text-[#1E3A5F]">📊 출결 엑셀(CSV)</div>
                   <div class="text-[11px] text-slate-500">학기말 종이서류 대조용</div>
                 </button>
-                <button type="button" id="mgExportLogsCsv" class="p-3 rounded-xl border border-slate-200 hover:border-[#3B5998] text-left space-y-0.5">
+                <button type="button" id="mgExportBasicCsv" class="p-3 rounded-xl border border-slate-200 hover:border-indigo-400 text-left space-y-0.5">
+                  <div class="text-xs sm:text-sm font-extrabold text-indigo-800">📘 기초학력·복무 CSV</div>
+                  <div class="text-[11px] text-slate-500">감사 점검·운영일지 정리용</div>
+                </button>
+                <button type="button" id="mgExportLogsCsv" class="p-3 rounded-xl border border-slate-200 hover:border-[#3B5998] text-left space-y-0.5 sm:col-span-2">
                   <div class="text-xs sm:text-sm font-extrabold text-[#1E3A5F]">📝 관찰·상담 CSV</div>
                   <div class="text-[11px] text-slate-500">생기부·행특 정리용</div>
                 </button>
@@ -2605,7 +3543,7 @@
               </div>
             </div>
             <div class="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
-              <span class="text-xs text-slate-500 font-semibold">학생 ${state.data.students.length} · 출결 ${state.data.attendance.length} · 관찰 ${state.data.logs.length} · 상담 ${state.data.counsels.length}</span>
+              <span class="text-xs text-slate-500 font-semibold">학생 ${state.data.students.length} · 출결 ${(state.data.attendance || []).map(unpackAttendance).filter(a => a.recordKind === 'student').length} · 복무 ${(state.data.attendance || []).map(unpackAttendance).filter(a => a.recordKind === 'duty').length} · 기초 ${(state.data.attendance || []).map(unpackAttendance).filter(a => a.recordKind === 'basic').length} · 관찰 ${state.data.logs.length} · 상담 ${state.data.counsels.length}</span>
               <button type="button" id="mgCloseBtn" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200">닫기</button>
             </div>
           </div>
@@ -2627,11 +3565,19 @@
       });
 
       root.querySelector('#mgExportJson').addEventListener('click', () => {
-        downloadFile(`학급운영_전체백업_${todayIso()}.json`, JSON.stringify({ exportedAt: new Date().toISOString(), ...state.data }, null, 2), 'application/json;charset=utf-8');
+        const exportData = {
+          ...state.data,
+          attendance: (state.data.attendance || []).map(packAttendanceForStorage)
+        };
+        downloadFile(`학급운영_전체백업_${todayIso()}.json`, JSON.stringify({ exportedAt: new Date().toISOString(), ...exportData }, null, 2), 'application/json;charset=utf-8');
         showToast('JSON 전체 백업을 다운로드했습니다.', 'ok');
       });
       root.querySelector('#mgImportJson').addEventListener('click', () => { closeModal(); const i = document.getElementById('hiddenJsonFile'); i.value = ''; i.click(); });
       root.querySelector('#mgExportAttCsv').addEventListener('click', () => exportAttendanceCsv(state.data.attendance));
+      root.querySelector('#mgExportBasicCsv')?.addEventListener('click', () => {
+        const allU = (state.data.attendance || []).map(unpackAttendance);
+        exportBasicAndDutyCsv(allU.filter(x => x.recordKind === 'basic'), allU.filter(x => x.recordKind === 'duty'), allU);
+      });
       root.querySelector('#mgExportLogsCsv').addEventListener('click', exportLogsAndCounselsCsv);
 
       root.querySelector('#btnChangePin').addEventListener('click', async () => {
@@ -2656,7 +3602,7 @@
 
     function exportAttendanceCsv(list) {
       const lines = [['날짜', '학기', '학생', '출결구분', '출결반영여부', '사유', '증빙서류', '서류수합여부', '사진링크', '영상링크']];
-      [...(list || [])].map(unpackAttendance).sort((a, b) => (a.date || '').localeCompare(b.date || '')).forEach(a => {
+      [...(list || [])].map(unpackAttendance).filter(a => a.recordKind === 'student').sort((a, b) => (a.date || '').localeCompare(b.date || '')).forEach(a => {
         lines.push([
           a.date, getTermOfDate(a.date) + '학기', getStudentLabel(a.studentId, a.studentName), a.type,
           a.applyToNeis === false ? '미반영(기록만)' : '반영', stripZeroWidth(a.reason || ''),
@@ -2666,6 +3612,36 @@
       });
       downloadFile(`출결_서류대조_${todayIso()}.csv`, '\uFEFF' + lines.map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\r\n'), 'text/csv;charset=utf-8');
       showToast('출결 대조용 엑셀(CSV)을 다운로드했습니다.', 'ok');
+    }
+
+    function exportBasicAndDutyCsv(basicList, dutyList, allUnpacked) {
+      const allU = allUnpacked || (state.data.attendance || []).map(unpackAttendance);
+      const lines = [['유형', '날짜', '요일', '학기', '대상', '구분/교시', '시간/범위', '내용/메모', '감사점검', '충돌상세']];
+      const rows = [
+        ...(basicList || []).map(b => {
+          const conf = checkBasicConflictFor(b.date, b.studentId, b.studentName, allU);
+          return [
+            '기초학력 지도', b.date, WEEKDAYS[getDow(b.date)], getTermOfDate(b.date) + '학기',
+            getStudentLabel(b.studentId, b.studentName), b.period || '', '',
+            stripZeroWidth(b.reason || ''),
+            conf.hasConflict ? (conf.severity === 'high' ? '충돌(불가·위험)' : '시간확인 필요') : '정상',
+            conf.hasConflict ? conf.issues.map(i => i.detail).join(' / ') : ''
+          ];
+        }),
+        ...(dutyList || []).map(d => {
+          const overlap = allU.filter(b => b.recordKind === 'basic' && b.date === d.date);
+          return [
+            '교사 복무', d.date, WEEKDAYS[getDow(d.date)], getTermOfDate(d.date) + '학기',
+            '담임교사', d.type || '', d.dutyTime || '종일',
+            stripZeroWidth(d.reason || ''),
+            overlap.length > 0 ? `기초학력 ${overlap.length}건 겹침` : '-',
+            overlap.length > 0 ? overlap.map(b => `${getStudentLabel(b.studentId, b.studentName)}(${b.period})`).join(' / ') : ''
+          ];
+        })
+      ].sort((a, b) => (a[1] || '').localeCompare(b[1] || '') || (a[0] || '').localeCompare(b[0] || ''));
+      lines.push(...rows);
+      downloadFile(`기초학력_복무점검_${todayIso()}.csv`, '\uFEFF' + lines.map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\r\n'), 'text/csv;charset=utf-8');
+      showToast('기초학력·복무 감사점검 엑셀(CSV)을 다운로드했습니다.', 'ok');
     }
 
     function exportLogsAndCounselsCsv() {
@@ -2740,6 +3716,7 @@
         try {
           const parsed = JSON.parse(await file.text());
           if (!confirm('선택한 백업 JSON 파일로 현재 학급 데이터를 복원할까요?')) return;
+          if (Array.isArray(parsed.attendance)) parsed.attendance = parsed.attendance.map(packAttendanceForStorage);
           showToast('백업 데이터를 DB에 복원 중입니다...');
           const res = await callApi('importAll', parsed);
           if (!res.ok) throw new Error(res.message);
